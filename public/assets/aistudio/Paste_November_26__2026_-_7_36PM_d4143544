@@ -1,0 +1,2769 @@
+# MASTER PROMPT — FINAL COMPLETE EDITION
+# MINITAX LITE V1.0 — MOBILE SHOP EDITION
+
+**THAI FIRST • PORTABLE EXE • SQLITE • OFFLINE FIRST • SMART VAT • MULTI-YEAR REPORTING • AUTOMATIC BACKUP • OFFLINE UPDATE • FUTURE READY**
+
+---
+
+## 01. PROJECT OBJECTIVE
+
+Build a complete, production-oriented desktop application named:
+
+**MiniTax Lite V1.0 — Mobile Shop Edition**
+
+Version: 1.0.0
+
+Thai description:
+
+ระบบออกใบกำกับภาษี ใบเสร็จรับเงิน และจัดการภาษีสำหรับร้านโทรศัพท์มือถือ
+
+This application is designed for small and medium-sized mobile phone retail shops in Thailand.
+
+The primary objectives are:
+
+- Issue full tax invoices.
+- Issue abbreviated tax invoices where legally permitted.
+- Issue receipts.
+- Issue combined tax invoices and receipts.
+- Issue credit notes and debit notes.
+- Automatically calculate VAT.
+- Record purchase VAT.
+- Generate sales VAT reports.
+- Generate purchase VAT reports.
+- Manage customer information.
+- Search historical documents.
+- View and reprint historical invoices and receipts.
+- Search mobile phone IMEI and serial numbers.
+- Generate daily, weekly, monthly and annual reports.
+- Compare sales across multiple years.
+- Prepare accounting documents for accountants and tax reporting.
+- Store business information locally.
+- Support manual and automatic backups.
+- Restore complete business data.
+- Support migration to another computer.
+- Support secure offline application updates.
+- Preserve historical data during version upgrades.
+
+Build a simple and reliable application suitable for non-technical shop owners.
+
+Prioritize ease of use, financial accuracy, data integrity and long-term operation.
+
+This is a NEW standalone project.
+
+Do not reuse a previous Google Sheets, cloud-based or server-based application architecture.
+
+---
+
+## 02. CORE PROJECT PRINCIPLES
+
+The application must follow these principles:
+
+- Thai-first user interface.
+- Offline-first operation.
+- Portable Windows application.
+- No external database server.
+- No mandatory internet connection.
+- No mandatory online account.
+- No Google Sheets.
+- No Google OAuth.
+- No Google Drive API dependency.
+- No Firebase.
+- No Supabase.
+- No cloud subscription requirement.
+- No license server.
+- No artificial customer limits.
+- No artificial document limits.
+- No annual usage expiration.
+- No mandatory database reset at the beginning of a new year.
+- No mandatory manual database file management.
+- No mandatory administrator privileges during normal operation.
+
+The application must support continuous usage over many years.
+
+Design the application for at least 10–20 years of potential business data retention and benchmark with at least 100,000 financial documents.
+
+These are design and testing targets, not guaranteed performance claims or artificial limits.
+
+---
+
+## 03. V1.0 PROJECT SCOPE
+
+Implement only the following business modules:
+
+1. Dashboard and statistics.
+2. Financial document issuance.
+3. Historical document management.
+4. Purchase VAT recording.
+5. Customer management.
+6. Reports and tax management.
+7. Application settings.
+8. Integrated backup and restoration.
+9. Offline application update management.
+
+Backup and update management must be accessible through the existing Settings menu.
+
+Do not build a full ERP system.
+
+The following features are explicitly excluded from V1.0:
+
+- Purchase Orders.
+- Sales Orders.
+- Inventory management.
+- Stock In.
+- Stock Out.
+- Warehouse management.
+- Inventory costing.
+- Full accounting ledger.
+- Profit and loss accounting.
+- Real-time multi-computer synchronization.
+- Automatic government tax submission.
+- Online update server.
+
+Prepare the architecture for these features in future versions without implementing unfinished modules or displaying inactive menus.
+
+---
+
+## 04. TECHNOLOGY STACK
+
+### Frontend
+
+Use:
+
+- React.
+- TypeScript.
+- Vite.
+- Tailwind CSS.
+- Shadcn UI.
+- Lucide Icons.
+- Recharts.
+- React Hook Form.
+- Zod.
+
+### Desktop Runtime
+
+Use:
+
+- Electron.
+- Electron Builder.
+- Secure Electron Main Process.
+- Secure Preload Script.
+- Validated IPC communication.
+
+### Production Database
+
+Use:
+
+- SQLite.
+- better-sqlite3.
+- Versioned database migrations.
+- Prepared SQL statements.
+- Database transactions.
+
+Production database filename:
+
+**minitax.db**
+
+### Printing and Export
+
+Use:
+
+- Electron native printing.
+- Electron printToPDF or a reliable equivalent.
+- ExcelJS for XLSX exports.
+- A reliable ZIP archive library.
+- Locally bundled Thai fonts.
+
+### Financial Calculations
+
+Use:
+
+- Decimal-safe financial arithmetic.
+- Integer satang for final monetary amounts.
+- Consistent documented rounding rules.
+
+### Localization
+
+- Language: Thai.
+- Locale: th-TH.
+- Currency: THB.
+- Timezone: Asia/Bangkok.
+- Buddhist Era display.
+- ISO Gregorian dates for internal storage.
+
+Use stable and mutually compatible package versions.
+
+Bundle all runtime resources locally.
+
+Do not depend on external CDNs.
+
+---
+
+## 05. DEVELOPMENT AND PRODUCTION ARCHITECTURE
+
+Support two separate execution environments.
+
+### DEVELOPMENT — GOOGLE AI STUDIO
+
+Google AI Studio browser preview cannot directly execute native Electron processes or native better-sqlite3 modules.
+
+Implement a browser-compatible repository adapter using LocalStorage.
+
+Development mode must support:
+
+- Functional Thai UI.
+- Synthetic demonstration data.
+- Customer CRUD operations.
+- Document creation.
+- VAT calculations.
+- Dashboard calculations.
+- Historical document search.
+- Report previews.
+- Document previews.
+- Simulated database profiles.
+- Simulated backup and update interfaces.
+- JSON export and import for development testing.
+
+Clearly identify development preview mode.
+
+Do not import native Electron or SQLite modules into the browser bundle.
+
+Do not use actual customer or business information in development preview.
+
+Do not pretend that native Windows printing, SQLite backups, updater execution or EXE packaging have succeeded inside the browser.
+
+### PRODUCTION — WINDOWS DESKTOP
+
+Use:
+
+- Electron Main Process.
+- Secure Preload API.
+- IPC communication.
+- SQLite database.
+- Local filesystem.
+- Native printing.
+- Actual PDF generation.
+- Actual Excel generation.
+- Actual backup and restoration.
+- Actual offline update execution.
+
+Create a shared repository interface.
+
+Both environments must use the same financial calculation and validation logic.
+
+Production must never silently fall back to LocalStorage.
+
+Do not provide a normal user-facing DEV/PROD toggle.
+
+Determine the runtime environment automatically.
+
+Never automatically import demonstration data into production.
+
+---
+
+## 06. OPERATING SYSTEM SUPPORT
+
+Primary supported targets:
+
+- Windows 11 x64.
+- Windows 10 x64, subject to compatible Electron versions and actual testing.
+
+Support compatible Windows Home, Pro and Enterprise editions.
+
+Do not require administrator privileges during normal operation when installed in writable directories.
+
+Users must not need to install:
+
+- Node.js.
+- MySQL.
+- SQL Server.
+- SQLite Server.
+- XAMPP.
+- IIS.
+- Microsoft Office.
+- Microsoft Access.
+
+Prepare the source architecture for future macOS and Linux builds.
+
+However, V1.0 must prioritize Windows x64.
+
+Do not claim support for Windows 7, Windows 8, Windows Server, macOS, Linux, Android or iOS unless separately implemented and tested.
+
+Document the supported Windows versions and any security support limitations.
+
+---
+
+## 07. PORTABLE APPLICATION AND DIRECTORY STRUCTURE
+
+Generate the main Windows executable:
+
+**MiniTax.exe**
+
+Generate a separate offline updater executable:
+
+**MiniTaxUpdater.exe**
+
+The main application must be launchable by double-clicking MiniTax.exe.
+
+Use the following canonical directory structure:
+
+```text
+MiniTax/
+├── Application/
+│   └── MiniTax.exe
+├── Updater/
+│   └── MiniTaxUpdater.exe
+├── UserData/
+│   ├── Profiles/
+│   │   └── Default/
+│   │       ├── Data/
+│   │       │   └── minitax.db
+│   │       ├── Documents/
+│   │       ├── PurchaseAttachments/
+│   │       ├── Assets/
+│   │       ├── Templates/
+│   │       └── Reports/
+│   └── config.json
+├── Backup/
+├── Recovery/
+└── Logs/
+```
+
+Optionally provide a convenient launcher or shortcut in the root directory.
+
+Application files, updater files and business data must remain separate.
+
+Never store persistent business data inside temporary Electron extraction directories.
+
+Resolve the actual portable executable location correctly.
+
+Do not assume process.execPath always identifies the original portable executable location.
+
+Allow users to choose a different writable local data directory.
+
+Never overwrite UserData during application updates.
+
+Never distribute an empty production database as a replacement for an existing database.
+
+---
+
+## 08. FIRST LAUNCH AND AUTOMATIC INITIALIZATION
+
+On first launch:
+
+1. Detect the application location.
+2. Check directory permissions.
+3. Locate the existing configuration.
+4. Detect existing database profiles.
+5. Create required directories when missing.
+6. Initialize a new database only when explicitly required.
+7. Enable SQLite foreign key enforcement.
+8. Run applicable database migrations.
+9. Validate database integrity.
+10. Open the first-time setup wizard.
+
+On subsequent launches:
+
+- Open the selected existing database.
+- Preserve existing business information.
+- Check schema compatibility.
+- Recover interrupted updates if necessary.
+- Check missed scheduled backups.
+- Open the dashboard.
+
+If an existing database cannot be opened, show a clear error.
+
+Do not silently create a new empty database in place of a missing or inaccessible existing database.
+
+---
+
+## 09. APPLICATION BRANDING
+
+Application name:
+
+MiniTax Lite
+
+Edition:
+
+Mobile Shop Edition
+
+Version:
+
+1.0.0
+
+Thai subtitle:
+
+ระบบออกใบกำกับภาษีและจัดการภาษีสำหรับร้านโทรศัพท์มือถือ
+
+Footer:
+
+MiniTax Lite V1.0 — Mobile Shop Edition
+
+Design a modern, professional desktop application.
+
+Recommended colors:
+
+- Primary: Blue.
+- Secondary: Slate.
+- Success: Green.
+- Warning: Amber.
+- Danger: Red.
+
+Support Light Mode and Dark Mode.
+
+Avoid excessive decorative elements.
+
+---
+
+## 10. THAI LANGUAGE REQUIREMENTS
+
+All normal user-facing content must be in Thai.
+
+Include:
+
+- Menus.
+- Buttons.
+- Forms.
+- Labels.
+- Dashboard.
+- Reports.
+- Notifications.
+- Validation messages.
+- Error messages.
+- Confirmation dialogs.
+- Setup wizard.
+- Database management.
+- Backup management.
+- Update management.
+- Printing options.
+- Help documentation.
+
+Use English only for technical identifiers or common abbreviations such as VAT, IMEI, PDF, Excel and SQLite.
+
+Bundle Sarabun or Noto Sans Thai fonts locally.
+
+Ensure correct Thai rendering in:
+
+- Application UI.
+- Printed documents.
+- PDF files.
+- Excel exports.
+- Reports.
+- Thai filenames.
+
+---
+
+## 11. MAIN NAVIGATION
+
+Create exactly seven primary navigation sections.
+
+### 1. ภาพรวมและสถิติ
+
+Dashboard, sales statistics and VAT summaries.
+
+### 2. ออกเอกสารใหม่
+
+Create invoices, receipts and related documents.
+
+### 3. ประวัติเอกสาร
+
+Search, view, print and export historical documents.
+
+### 4. บันทึกภาษีซื้อ
+
+Record purchase VAT documents.
+
+### 5. ข้อมูลลูกค้า
+
+Manage customer information and purchase history.
+
+### 6. รายงานและภาษี
+
+Generate financial reports and accounting export packages.
+
+### 7. ตั้งค่าโปรแกรม
+
+Manage shop information, VAT, numbering, printing, database, backup, restoration and application updates.
+
+Do not add inventory or warehouse menus in V1.0.
+
+---
+
+## 12. USER INTERFACE DESIGN
+
+Create a modern desktop dashboard with:
+
+- Collapsible sidebar.
+- Clear page headings.
+- Compact forms.
+- Readable Thai text.
+- Responsive desktop layouts.
+- Common laptop resolution support.
+- Searchable tables.
+- Sortable columns.
+- Pagination.
+- Date filters.
+- Keyboard-friendly navigation.
+- Loading indicators.
+- Empty states.
+- Error states.
+- Confirmation dialogs.
+- Accessible color contrast.
+
+Optimize the document issuance workflow for speed.
+
+The user should not need accounting software expertise or database administration knowledge.
+
+Avoid unnecessary mandatory fields.
+
+Hide advanced settings unless requested.
+
+---
+
+## 13. FIRST-TIME SETUP WIZARD
+
+### Step 1 — ข้อมูลร้านค้า
+
+Collect:
+
+- Shop name.
+- Registered legal name, where applicable.
+- Registered address.
+- Tax identification number.
+- Head office or branch.
+- Branch code.
+- Telephone, optional.
+- Email, optional.
+- Shop logo, optional.
+
+### Step 2 — การจดทะเบียนภาษี
+
+Collect:
+
+- VAT registration status.
+- VAT registration effective date, where applicable.
+- Default VAT rate.
+- Default pricing mode.
+- Eligibility to issue abbreviated tax invoices.
+
+Default VAT rate: 7%.
+
+Default pricing mode: tax-inclusive retail prices.
+
+Do not assume VAT registration merely because the shop sells mobile phones.
+
+Require the user to confirm VAT registration status.
+
+Do not permit VAT tax invoice issuance for a business that is not registered for VAT.
+
+### Step 3 — เลขที่เอกสาร
+
+Configure document prefixes and numbering.
+
+### Step 4 — ตำแหน่งจัดเก็บข้อมูล
+
+Configure database and backup destinations.
+
+### Step 5 — การสำรองข้อมูล
+
+Configure automatic backup preferences.
+
+### Step 6 — การพิมพ์
+
+Configure default paper size and printer preferences.
+
+### Step 7 — เริ่มใช้งาน
+
+Complete setup and open the dashboard.
+
+Do not require optional information to finish setup.
+
+---
+
+## 14. DOCUMENT TYPES
+
+Support:
+
+1. ใบกำกับภาษีเต็มรูปแบบ — TAX.
+2. ใบกำกับภาษีอย่างย่อ — STAX.
+3. ใบเสร็จรับเงิน — REC.
+4. ใบกำกับภาษี / ใบเสร็จรับเงิน — TR.
+5. ใบลดหนี้ — CN.
+6. ใบเพิ่มหนี้ — DN.
+
+Only enable abbreviated tax invoices for eligible VAT-registered businesses.
+
+Credit notes and debit notes must reference the original applicable tax document.
+
+Collect legally relevant adjustment reasons and original, corrected and difference amounts.
+
+Do not assume every cancellation or product return automatically qualifies for a credit note.
+
+Use document-specific validation rules.
+
+---
+
+## 15. SMART REQUIRED AND OPTIONAL FIELDS
+
+This is a critical requirement.
+
+Do not force users to complete every available field.
+
+Divide fields into three categories.
+
+### REQUIRED FIELDS
+
+Require only information necessary for:
+
+- The selected document type.
+- Applicable Thai tax requirements.
+- Accurate financial calculations.
+- Valid document issuance.
+
+### OPTIONAL FIELDS
+
+Examples:
+
+- Telephone.
+- Email.
+- Brand.
+- Model.
+- Color.
+- Storage capacity.
+- IMEI.
+- Serial number.
+- Warranty.
+- Additional notes.
+
+Optional fields may remain empty.
+
+### AUTOMATIC FIELDS
+
+Generate automatically:
+
+- Internal UUID.
+- Official document number.
+- Creation timestamp.
+- Seller information.
+- Financial totals.
+- VAT amounts.
+- Thai amount in words.
+- Audit information.
+
+Use asterisks only for genuinely required fields.
+
+Display optional mobile device information in collapsible sections.
+
+Never generate fake customer names, addresses or tax identification numbers to bypass validation.
+
+---
+
+## 16. CUSTOMER MANAGEMENT
+
+Support:
+
+- Customer type: individual or organization.
+- Customer name.
+- Company name, where applicable.
+- Tax identification number.
+- Address.
+- Head office or branch.
+- Branch code.
+- Telephone.
+- Email.
+- Notes.
+
+For full tax invoices, require buyer information according to applicable Thai tax rules.
+
+For abbreviated tax invoices, do not require buyer identity unless otherwise applicable.
+
+For receipts, apply appropriate receipt-specific validation.
+
+Customer registration must not be mandatory before document creation.
+
+Allow:
+
+- Select existing customer.
+- Enter new customer directly.
+- Save customer for future use.
+- Search by name.
+- Search by telephone.
+- Search by tax ID.
+- View purchase history.
+- View related invoices and receipts.
+- View total historical purchases.
+
+Preserve historical buyer information inside issued documents.
+
+Changes to customer master records must not alter issued documents.
+
+---
+
+## 17. MOBILE SHOP PRODUCT INFORMATION
+
+Support sales categories:
+
+- โทรศัพท์มือถือ
+- แท็บเล็ต
+- อุปกรณ์เสริม
+- อะไหล่
+- บริการซ่อม
+- บริการอื่น ๆ
+
+### Required item fields
+
+- Product or service description.
+- Quantity.
+- Unit price.
+- Applicable tax treatment.
+
+Default quantity: 1.
+
+### Optional item fields
+
+- Product code.
+- Unit of measurement.
+- Brand.
+- Model.
+- Storage capacity.
+- RAM.
+- Color.
+- IMEI 1.
+- IMEI 2.
+- Serial number.
+- Product condition: new or used.
+- Warranty period.
+- Warranty expiration date.
+- Additional notes.
+
+Store IMEI and serial numbers as text.
+
+Preserve leading zeros.
+
+Support multiple device identifiers when one item line contains multiple phones.
+
+Do not require IMEI for accessories or repair services.
+
+Support historical searches by IMEI and serial number.
+
+Allow reuse of previously entered product descriptions for faster data entry.
+
+Do not implement inventory tracking or mandatory product master registration in V1.0.
+
+---
+
+## 18. QUICK DOCUMENT ISSUANCE
+
+Create a simple document issuance screen.
+
+### Section A — ประเภทเอกสาร
+
+Select document type.
+
+### Section B — ข้อมูลลูกค้า
+
+Show only applicable customer fields.
+
+### Section C — รายการสินค้า
+
+Support:
+
+- Add item.
+- Remove item.
+- Edit item.
+- Reorder items.
+- Quantity.
+- Unit price.
+- Discount.
+- Optional mobile device details.
+
+### Section D — การชำระเงิน
+
+Support:
+
+- เงินสด
+- โอนเงิน
+- QR Code
+- บัตรเครดิต
+- ผ่อนชำระ
+- ขายเชื่อ
+- อื่น ๆ
+- ยังไม่ระบุ
+
+Do not require payment information for unpaid tax invoices.
+
+A receipt must represent actual payment.
+
+Support partial payments and outstanding balances where applicable.
+
+### Section E — สรุปยอดเงิน
+
+Display:
+
+- Subtotal.
+- Discount.
+- Taxable amount.
+- VAT.
+- Grand total.
+- Thai amount in words.
+
+### Section F — Actions
+
+- บันทึกฉบับร่าง
+- ดูตัวอย่าง
+- ออกเอกสาร
+- บันทึกและพิมพ์
+- ดาวน์โหลด PDF
+
+Prevent duplicate issuance caused by repeated clicks.
+
+Use idempotent document issuance requests.
+
+---
+
+## 19. VAT CALCULATION ENGINE
+
+Default VAT rate: 7%.
+
+Support configurable VAT rates with effective dates.
+
+Support:
+
+- Tax-inclusive pricing.
+- Tax-exclusive pricing.
+- Standard-rated VAT.
+- Zero-rated transactions where applicable.
+- VAT-exempt transactions where applicable.
+
+Do not confuse zero-rated and VAT-exempt transactions.
+
+Default retail pricing mode:
+
+ราคาขายรวม VAT แล้ว
+
+### Tax-inclusive calculation
+
+Tax base = Gross amount / (1 + VAT rate)
+
+VAT = Gross amount - Tax base
+
+### Tax-exclusive calculation
+
+VAT = Tax base × VAT rate
+
+Gross amount = Tax base + VAT
+
+Example:
+
+Gross retail price: 19,900.00 THB
+
+Tax base: 18,598.13 THB
+
+VAT: 1,301.87 THB
+
+Total: 19,900.00 THB
+
+Support item discounts and document-level discounts.
+
+Allocate document-level discounts correctly across applicable tax categories.
+
+Use consistent documented rounding rules.
+
+Store final monetary values as integer satang.
+
+Use decimal-safe arithmetic for quantities, prices, discounts and tax calculations.
+
+Reject invalid quantities, negative values where inappropriate and impossible discounts.
+
+Preserve original VAT rates and amounts in issued documents.
+
+Changing the current VAT rate must never modify historical documents.
+
+---
+
+## 20. AUTOMATIC DOCUMENT NUMBERING
+
+Support separate numbering sequences for each document type.
+
+Default examples:
+
+```text
+TAX-2569-000001
+STAX-2569-000001
+REC-2569-000001
+TR-2569-000001
+CN-2569-000001
+DN-2569-000001
+```
+
+Support:
+
+- Annual numbering.
+- Monthly numbering.
+- Continuous numbering.
+- Configurable prefixes.
+- Configurable digit length.
+
+Default: annual numbering using Buddhist Era year.
+
+Assign official numbers only when issuing documents.
+
+Drafts must not consume official numbers.
+
+Use atomic SQLite transactions for sequence allocation and document issuance.
+
+Enforce unique document numbers within the applicable business numbering scope.
+
+Never reuse cancelled document numbers.
+
+Never silently reset numbering sequences.
+
+Preserve historical numbering information across years.
+
+Prevent numbering conflicts after backup restoration and database migration.
+
+If multiple independent computers issue documents for the same business, require distinct numbering scopes or an accountant-approved numbering arrangement.
+
+---
+
+## 21. DOCUMENT SNAPSHOTS AND DATA INTEGRITY
+
+Issued documents must preserve information as it existed at issuance.
+
+Store immutable snapshots of:
+
+- Seller name.
+- Seller address.
+- Seller tax ID.
+- Seller branch.
+- Buyer information.
+- Product descriptions.
+- Product identifiers.
+- Quantities.
+- Prices.
+- Discounts.
+- VAT rates.
+- Tax amounts.
+- Financial totals.
+- Document template version.
+- Relevant logo and rendering resources.
+
+Example:
+
+If the shop changes its address in 2572, an invoice issued in 2569 must still display the original address.
+
+Issued documents must not be directly editable.
+
+Support appropriate cancellation, replacement, credit note and debit note workflows.
+
+Require cancellation reasons.
+
+Maintain an audit trail.
+
+Do not physically delete issued financial documents through the normal user interface.
+
+Preserve historical document integrity during backups, restoration and updates.
+
+---
+
+## 22. PURCHASE VAT MODULE
+
+Thai menu:
+
+บันทึกภาษีซื้อ
+
+Create a lightweight optional purchase VAT module.
+
+Do not require inventory or purchase orders.
+
+Support:
+
+- Supplier invoice date.
+- Date received.
+- Applicable tax period.
+- Supplier invoice number.
+- Supplier name.
+- Supplier tax ID.
+- Head office or branch.
+- Taxable purchase amount.
+- VAT amount.
+- Total amount.
+- Deductible VAT amount.
+- Non-deductible VAT amount.
+- Deductibility status.
+- Adjustment reference.
+- Notes.
+
+Optional attachments:
+
+- PDF.
+- Scanned image.
+- Photograph.
+- Other supporting documents.
+
+Allow direct entry of VAT amounts from original supplier invoices.
+
+Do not assume all purchase VAT is deductible.
+
+Prevent duplicate supplier invoice recording.
+
+Allow searching and filtering by supplier, date, invoice number and tax period.
+
+Provide monthly and annual purchase VAT reports.
+
+This module must remain separate from sales document issuance.
+
+---
+
+## 23. DASHBOARD AND BUSINESS STATISTICS
+
+Create a professional Thai dashboard.
+
+### Date filters
+
+- วันนี้
+- เมื่อวาน
+- สัปดาห์นี้
+- สัปดาห์ที่แล้ว
+- เดือนนี้
+- เดือนที่แล้ว
+- ไตรมาสนี้
+- ครึ่งปี
+- ปีนี้
+- ปีที่แล้ว
+- ทุกปี
+- กำหนดช่วงวันที่เอง
+
+### KPI cards
+
+Display:
+
+- Total sales including VAT.
+- Sales excluding VAT.
+- Output VAT.
+- Purchase VAT.
+- Deductible purchase VAT.
+- Estimated net VAT.
+- Number of issued documents.
+- Number of customers.
+- Actual payments received.
+- Outstanding payments.
+- Average sales transaction value.
+
+### Charts
+
+- Daily sales.
+- Weekly sales.
+- Monthly sales.
+- Annual sales.
+- Sales growth.
+- VAT trends.
+- Sales by product category.
+- Top products.
+- Top customers.
+- Payment method distribution.
+
+### Comparisons
+
+- Previous period.
+- Previous month.
+- Previous year.
+- Same period in previous year.
+
+For incomplete periods, compare equivalent elapsed periods by default.
+
+Use actual recorded data.
+
+Do not generate fake production statistics.
+
+Do not calculate profit using sales minus purchase VAT records.
+
+---
+
+## 24. MULTI-YEAR AND LONG-TERM REPORTING
+
+This is mandatory.
+
+Support continuous use across multiple years.
+
+Store all years in the same SQLite database.
+
+Do not require annual database resets.
+
+Automatically detect available years from recorded data.
+
+Do not hardcode a fixed list of years.
+
+Support Buddhist Era year selection.
+
+Annual reports must include:
+
+- Total annual sales.
+- Annual sales excluding VAT.
+- Annual output VAT.
+- Annual purchase VAT.
+- Annual deductible purchase VAT.
+- Estimated annual net VAT.
+- January–December monthly breakdown.
+- Document counts.
+- Cancelled documents.
+- Credit notes.
+- Debit notes.
+- Customer statistics.
+- Product and service statistics.
+- Payment statistics.
+- Year-over-year growth.
+
+Support:
+
+- Daily reporting.
+- Weekly reporting.
+- Monthly reporting.
+- Quarterly reporting.
+- Half-year reporting.
+- Annual reporting.
+- Multi-year comparison.
+- Lifetime cumulative statistics.
+- Custom date ranges.
+
+Allow printing and exporting historical annual reports.
+
+Never automatically delete historical financial records.
+
+---
+
+## 25. HISTORICAL DOCUMENT MANAGEMENT
+
+Create a comprehensive document history page.
+
+Search by:
+
+- Document number.
+- Document type.
+- Issue date.
+- Tax period.
+- Customer name.
+- Customer tax ID.
+- Customer telephone.
+- Product description.
+- Brand.
+- Model.
+- IMEI.
+- Serial number.
+- Payment method.
+- Document status.
+- Year.
+- Month.
+- Custom date range.
+
+Support:
+
+- View historical document.
+- Preview archived document.
+- Download PDF.
+- Print historical document.
+- Print a copy.
+- Bulk printing.
+- Bulk PDF export.
+- Excel export.
+- View related documents.
+- View audit history.
+
+Reprinting must not create:
+
+- A new sale.
+- A new tax transaction.
+- A new official document number.
+
+Maintain appropriate original, copy and replacement labels.
+
+Historical documents must remain accessible after application updates.
+
+---
+
+## 26. PRINTING AND PDF GENERATION
+
+Support A4 printing.
+
+Provide:
+
+- Print preview.
+- Printer selection.
+- Paper size.
+- Page orientation.
+- Number of copies.
+- PDF export.
+- Historical reprinting.
+- Multi-page documents.
+- Automatic page breaks.
+- Repeated table headers.
+
+Design professional Thai invoice and receipt templates.
+
+Include applicable information:
+
+- Document title.
+- Seller information.
+- Buyer information.
+- Tax identification numbers.
+- Branch information.
+- Document number.
+- Issue date.
+- Product and service details.
+- Quantity.
+- Unit price.
+- Discount.
+- Taxable amount.
+- VAT.
+- Total amount.
+- Thai amount in words.
+- Payment information where relevant.
+- Signature areas where appropriate.
+
+Hide unnecessary empty optional fields.
+
+Bundle Thai fonts locally.
+
+Store archival PDFs or sufficient immutable rendering resources.
+
+Organize documents by year and month.
+
+Example:
+
+```text
+Documents/
+├── 2569/
+│   ├── 01/
+│   ├── 02/
+│   └── 12/
+├── 2570/
+└── 2571/
+```
+
+Do not overwrite original archived PDFs during reprinting.
+
+If PDF generation fails after issuance, preserve the issued document and allow PDF generation to be retried without assigning another official document number.
+
+---
+
+## 27. REPORTS AND TAX MANAGEMENT
+
+Create these reports:
+
+1. รายงานยอดขายรายวัน
+2. รายงานยอดขายรายสัปดาห์
+3. รายงานยอดขายรายเดือน
+4. รายงานยอดขายรายไตรมาส
+5. รายงานยอดขายรายครึ่งปี
+6. รายงานยอดขายรายปี
+7. รายงานภาษีขาย
+8. รายงานภาษีซื้อ
+9. สรุปภาษีมูลค่าเพิ่ม
+10. ทะเบียนใบกำกับภาษี
+11. ทะเบียนใบเสร็จรับเงิน
+12. รายงานเอกสารยกเลิก
+13. รายงานใบลดหนี้และใบเพิ่มหนี้
+14. รายงานยอดขายแยกตามลูกค้า
+15. รายงานยอดขายแยกตามสินค้า
+16. รายงานช่องทางการชำระเงิน
+17. รายงานเปรียบเทียบยอดขายระหว่างปี
+
+Support:
+
+- On-screen preview.
+- A4 printing.
+- PDF export.
+- Excel XLSX export.
+- Date range selection.
+- Month and year selection.
+
+Reports must display:
+
+- Shop information.
+- Tax ID.
+- Branch.
+- Reporting period.
+- Generation date.
+- Detailed records.
+- Financial totals.
+
+Use database queries for report calculations.
+
+Do not create redundant permanent tables for every reporting period.
+
+---
+
+## 28. ACCOUNTING AND TAX ACCURACY
+
+Maintain separate concepts for:
+
+- Sales transactions.
+- Tax invoice issuance.
+- VAT recognition.
+- Receipt issuance.
+- Payment collection.
+- Purchase VAT.
+- Tax adjustments.
+
+Link related documents using a stable transaction identifier.
+
+If an invoice and receipt relate to the same sale, do not count the sale twice.
+
+A receipt issued later must not automatically generate additional output VAT.
+
+An abbreviated invoice replaced by a full invoice must not duplicate the original sale or tax amount.
+
+Apply credit notes and debit notes correctly.
+
+Respect applicable tax periods.
+
+Do not silently remove previously reported tax transactions when documents are cancelled.
+
+Distinguish:
+
+- Sales date.
+- Document issue date.
+- Payment date.
+- Tax recognition date.
+- Tax reporting period.
+
+Use consistent financial rules across all dashboards, reports and historical document views.
+
+---
+
+## 29. MONTHLY VAT SUMMARY
+
+Create a monthly VAT summary.
+
+Display:
+
+- Sales excluding VAT.
+- Output VAT.
+- Purchase amount excluding VAT.
+- Total purchase VAT.
+- Deductible purchase VAT.
+- Non-deductible purchase VAT.
+- Applicable tax adjustments.
+- Estimated VAT payable.
+- Estimated excess VAT.
+
+Basic calculation:
+
+Estimated net VAT = Output VAT - Eligible deductible input VAT + applicable adjustments.
+
+Clearly label the result:
+
+ประมาณการภาษีมูลค่าเพิ่มสุทธิ
+
+Do not claim that this is automatically a completed or legally validated ภ.พ.30 filing.
+
+Do not interpret unrecorded purchase VAT as confirmation that no purchase VAT exists.
+
+Warn when relevant tax information may be incomplete.
+
+Support exporting information for accountant review.
+
+---
+
+## 30. ACCOUNTANT EXPORT PACKAGE
+
+Create a one-click accounting export feature.
+
+Support monthly and annual packages.
+
+Example:
+
+```text
+MiniTax_2569-11.zip
+├── 01_รายงานภาษีขาย.xlsx
+├── 02_รายงานภาษีขาย.pdf
+├── 03_รายงานภาษีซื้อ.xlsx
+├── 04_รายงานภาษีซื้อ.pdf
+├── 05_สรุปยอดขาย.xlsx
+├── 06_ทะเบียนเอกสาร.xlsx
+├── 07_สรุปภาษีมูลค่าเพิ่ม.pdf
+├── 08_ใบกำกับภาษี/
+├── 09_ใบเสร็จรับเงิน/
+├── 10_ใบลดหนี้และใบเพิ่มหนี้/
+├── 11_เอกสารยกเลิก.xlsx
+└── 12_หลักฐานภาษีซื้อ/
+```
+
+Allow users to select which reports and documents to include.
+
+Include only records relevant to the selected reporting period.
+
+Warn about missing PDFs or attachments.
+
+Do not silently omit failed exports.
+
+Annual packages must include monthly breakdowns and annual totals.
+
+These accounting export packages are separate from full system backup archives.
+
+---
+
+## 31. SQLITE DATABASE ARCHITECTURE
+
+Production database:
+
+**minitax.db**
+
+Use relational SQLite architecture.
+
+Recommended core tables:
+
+### app_metadata
+
+- Database UUID.
+- Schema version.
+- Application version.
+- Creation date.
+- Migration metadata.
+
+### settings
+
+- Shop information.
+- VAT settings.
+- Numbering settings.
+- Printing preferences.
+- Application preferences.
+
+### customers
+
+- Customer master information.
+
+### sales_transactions
+
+- Stable transaction identifiers.
+- Transaction dates.
+- Financial relationships.
+- Sale status.
+
+### documents
+
+- Document header.
+- Document type.
+- Official number.
+- Transaction reference.
+- Seller snapshot.
+- Buyer snapshot.
+- Tax information.
+- Financial totals.
+- Document status.
+- Related documents.
+- Issue date.
+- Tax date.
+
+### document_items
+
+- Product descriptions.
+- Quantities.
+- Unit prices.
+- Discounts.
+- Tax categories.
+- VAT rates.
+- Financial amounts.
+
+### device_identifiers
+
+- Document item reference.
+- IMEI 1.
+- IMEI 2.
+- Serial number.
+- Optional device information.
+
+### payments
+
+- Transaction reference.
+- Payment date.
+- Payment amount.
+- Payment method.
+- Payment reference.
+
+### purchase_vat
+
+- Supplier invoice information.
+- Tax amounts.
+- Deductibility.
+- Tax period.
+- Adjustment references.
+
+### sequences
+
+- Document type.
+- Numbering period.
+- Prefix.
+- Current sequence.
+- Numbering scope.
+
+### attachments
+
+- Related record.
+- File type.
+- Relative file path.
+- File checksum.
+- Creation date.
+
+### audit_logs
+
+- Action.
+- Entity type.
+- Entity identifier.
+- Timestamp.
+- Operator information where available.
+- Relevant change information.
+
+### schema_migrations
+
+- Migration identifier.
+- Source schema version.
+- Target schema version.
+- Execution timestamp.
+- Migration result.
+
+Additional operational metadata may be stored in appropriate local configuration or technical tables.
+
+Use foreign keys, unique constraints, prepared statements and transactions.
+
+Enable foreign key enforcement.
+
+Use appropriate SQLite journaling and busy timeout settings.
+
+Never store final monetary amounts using unreliable floating-point fields.
+
+---
+
+## 32. DATABASE PERFORMANCE
+
+Create indexes for:
+
+- Document number.
+- Issue date.
+- Tax date.
+- Tax period.
+- Document type.
+- Document status.
+- Customer ID.
+- Customer tax ID.
+- Transaction ID.
+- IMEI.
+- Serial number.
+- Purchase invoice number.
+
+Use repository-level pagination.
+
+Do not load all historical documents into the UI at once.
+
+Use efficient SQL aggregation for dashboard statistics.
+
+Perform heavy exports and backups without freezing the interface.
+
+Provide progress indicators.
+
+Test realistic multi-year datasets containing at least 100,000 financial documents.
+
+Document measured performance instead of inventing benchmark results.
+
+---
+
+## 33. DATABASE MANAGEMENT
+
+Create a database management section inside Settings.
+
+Display:
+
+- Active database profile.
+- Database filename.
+- Database path.
+- Database size.
+- Schema version.
+- Total documents.
+- Total customers.
+- Earliest document date.
+- Latest document date.
+- Last successful backup.
+- Database health status.
+
+Provide actions:
+
+- สร้างฐานข้อมูลใหม่
+- เปิดฐานข้อมูลเดิม
+- เปลี่ยนฐานข้อมูล
+- เปิดโฟลเดอร์จัดเก็บ
+- สำรองข้อมูล
+- กู้คืนข้อมูล
+- ตรวจสอบความสมบูรณ์
+- อัปเกรดฐานข้อมูล
+
+Support multiple independent database profiles.
+
+Each profile must have separate:
+
+- SQLite database.
+- Documents directory.
+- Purchase attachments.
+- Assets.
+- Templates.
+- Reports.
+- Backup history.
+
+Clearly display the active business profile.
+
+Do not mix data between profiles.
+
+Close the previous database connection before switching.
+
+Do not allow multiple uncontrolled writer processes to use the same profile.
+
+Use appropriate application instance and database profile locking.
+
+---
+
+## 34. MULTIPLE COMPUTERS AND DATA MIGRATION
+
+Support three scenarios.
+
+### Scenario A — Moving to a new computer
+
+Create a complete backup on the old computer.
+
+Restore the backup on the new computer.
+
+Preserve:
+
+- Documents.
+- Customers.
+- VAT records.
+- Attachments.
+- Settings.
+- Numbering sequences.
+- Historical reports.
+
+The old computer must stop issuing documents for the migrated database.
+
+### Scenario B — Independent computers
+
+Each computer may maintain a separate SQLite database.
+
+Require distinct numbering scopes for the same business.
+
+Do not claim automatic consolidated reporting across independent databases.
+
+### Scenario C — Multiple business profiles
+
+One computer can switch between independent business databases.
+
+V1.0 must not implement real-time multi-computer synchronization.
+
+Do not recommend placing an actively written SQLite database on SMB, NAS or cloud-synchronized directories.
+
+Only completed backup archives may be copied or synchronized to external destinations.
+
+---
+
+## 35. INTEGRATED BACKUP MANAGER
+
+This is a mandatory production feature.
+
+Create a complete user-friendly backup management system.
+
+Users must not need to locate or manually copy minitax.db.
+
+Thai settings section:
+
+สำรองและกู้คืนข้อมูล
+
+Support:
+
+- Manual backup.
+- Automatic daily backup.
+- Automatic weekly backup.
+- Automatic monthly backup.
+- Annual backup.
+- Optional backup on application exit.
+- Mandatory backup before application updates.
+- Mandatory backup before database migrations.
+- Mandatory safety backup before replacing existing data during restoration.
+- Missed scheduled backup recovery.
+
+Scheduled backups run while the application is active.
+
+If a scheduled backup was missed because the application was closed, perform a catch-up backup after the next successful launch.
+
+Do not require Windows Service installation in V1.0.
+
+Display:
+
+- Last successful backup date.
+- Last backup attempt.
+- Backup status.
+- Backup file size.
+- Backup destination.
+- Next scheduled backup.
+- Backup history.
+- Verification result.
+- Failure reason.
+
+Provide clear Thai actions:
+
+- สำรองข้อมูลทันที
+- ตั้งค่าการสำรองอัตโนมัติ
+- เลือกตำแหน่งจัดเก็บ
+- เปิดโฟลเดอร์ไฟล์สำรอง
+- ตรวจสอบไฟล์สำรอง
+- กู้คืนข้อมูล
+
+---
+
+## 36. BACKUP DESTINATIONS
+
+Allow users to select:
+
+- Local disk.
+- Separate internal disk.
+- External hard drive.
+- USB storage.
+- Network shared folder.
+- NAS.
+- Locally synchronized Google Drive folders.
+- Locally synchronized OneDrive folders.
+- Locally synchronized Dropbox folders.
+
+Do not require direct cloud APIs.
+
+Do not require Google OAuth.
+
+Only transfer completed and verified backup archives.
+
+Never synchronize the actively written SQLite database directly.
+
+Create and validate backup archives in a safe staging location before copying them to external destinations.
+
+Handle unavailable USB drives, disconnected NAS devices, network failures and insufficient disk space.
+
+Do not report success if copying to the selected destination fails.
+
+Warn users when the backup destination is on the same physical disk as the active database.
+
+Recommend keeping at least one backup outside the original computer.
+
+---
+
+## 37. BACKUP ARCHIVE FORMAT
+
+Create timestamped ZIP backup archives.
+
+Example:
+
+```text
+MiniTax_Backup_2569-11-26_180000.zip
+├── manifest.json
+├── Data/
+│   └── minitax.db
+├── Documents/
+├── PurchaseAttachments/
+├── Assets/
+├── Templates/
+├── Reports/
+└── config.json
+```
+
+Include all information required for complete restoration.
+
+The backup manifest must include:
+
+- Backup format version.
+- Application version.
+- Database schema version.
+- Database UUID.
+- Business profile identifier.
+- Shop name.
+- Backup creation timestamp.
+- Document count.
+- Customer count.
+- File list.
+- File checksums.
+
+Use SQLite Backup API or an equivalent verified consistent backup mechanism.
+
+Do not simply copy an actively written SQLite database.
+
+Coordinate database and document-file snapshots.
+
+Use a consistent snapshot strategy or temporarily block relevant writes while collecting a complete backup.
+
+Use temporary files during archive creation.
+
+Finalize archives only after validation succeeds.
+
+Use atomic file replacement where appropriate.
+
+Never label a partially written archive as a successful backup.
+
+---
+
+## 38. AUTOMATIC BACKUP SCHEDULE AND RETENTION
+
+Provide configurable backup schedules.
+
+Default recommendation:
+
+- Automatic daily backup enabled.
+- Default time: 18:00.
+- Catch-up backup on next launch.
+- Backup before updates enabled and mandatory.
+- Backup before migrations enabled and mandatory.
+
+Allow users to configure backup retention.
+
+Recommended defaults:
+
+- Daily backups: 30 days.
+- Weekly backups: 12 weeks.
+- Monthly backups: 12 months.
+- Annual backups: retain indefinitely.
+
+Allow users to protect important backups from automatic deletion.
+
+Only delete eligible expired backup archives after verifying that a newer valid backup exists.
+
+Never automatically delete historical financial records from the active database.
+
+Never silently delete manually protected backups.
+
+Provide storage usage information.
+
+Support optional encrypted backup archives using a verified encryption implementation.
+
+Do not use insecure legacy ZIP encryption.
+
+Warn users that forgotten encryption passwords may prevent restoration.
+
+Do not store encryption passwords in plaintext.
+
+---
+
+## 39. INTEGRATED RESTORE MANAGER
+
+Allow complete restoration without technical knowledge.
+
+Users must be able to select a backup archive through the application.
+
+Support restoring:
+
+- Into the current database profile.
+- Into a new independent profile.
+- Onto a new computer.
+
+Before restoration, display:
+
+- Shop name.
+- Backup date.
+- Application version.
+- Database schema version.
+- Document count.
+- Customer count.
+- Backup size.
+- Integrity verification.
+- Compatibility result.
+
+Require explicit confirmation before replacing existing data.
+
+Restore workflow:
+
+1. Select backup archive.
+2. Validate archive format.
+3. Validate manifest.
+4. Verify file checksums.
+5. Check database compatibility.
+6. Check available disk space.
+7. Create safety backup of existing data when applicable.
+8. Extract into a temporary staging directory.
+9. Prevent unsafe archive extraction paths.
+10. Verify restored SQLite integrity.
+11. Verify referenced document files.
+12. Close active database connections.
+13. Activate restored data safely.
+14. Reopen the restored database.
+15. Verify document counts and numbering information.
+16. Display restoration result.
+
+Do not overwrite working data before validation succeeds.
+
+If restoration fails, preserve the original working database.
+
+Warn about documents issued after the selected backup date.
+
+Require reconciliation of document numbering before allowing new document issuance when restoring an older backup.
+
+Do not silently reuse document numbers from transactions that occurred after the backup.
+
+---
+
+## 40. DATABASE MIGRATION AND VERSION UPGRADES
+
+Implement schema migration from V1.0 onward.
+
+Requirements:
+
+- Versioned migration scripts.
+- Schema version tracking.
+- Mandatory pre-migration backup.
+- Transactional migrations where supported.
+- Data preservation.
+- Migration error reporting.
+- Integrity verification.
+- Compatibility checks.
+
+Never drop or recreate an existing production database merely because the application version changed.
+
+Never reset the database during application updates.
+
+Never overwrite historical records with demonstration data.
+
+Prevent older application versions from writing to incompatible newer schemas.
+
+If migration fails, preserve recoverable data and display a clear error.
+
+Prepare the architecture for future V2.0 modules.
+
+---
+
+## 41. OFFLINE UPDATE MANAGER
+
+This is a mandatory production feature.
+
+Create an integrated offline application update system.
+
+Thai settings section:
+
+อัปเดตโปรแกรม
+
+Display:
+
+- Current application version.
+- Current database schema version.
+- Selected update package version.
+- Release notes.
+- Compatibility information.
+- Update progress.
+- Update history.
+- Last update result.
+
+Allow users to select a local update ZIP package.
+
+Example:
+
+**MiniTax_Update_V1.1.0.zip**
+
+Do not require internet access.
+
+Do not require an update server.
+
+Do not require an online account.
+
+Create a separate Windows updater executable:
+
+**MiniTaxUpdater.exe**
+
+The updater must operate independently of the running main application.
+
+Do not attempt to overwrite a running Windows executable directly.
+
+The updater must replace only authorized application files.
+
+Never overwrite UserData, database profiles or backup directories with package contents.
+
+---
+
+## 42. SECURE UPDATE PACKAGE FORMAT
+
+Use a structured update package.
+
+Example:
+
+```text
+MiniTax_Update_V1.1.0.zip
+├── update-manifest.json
+├── manifest.sig
+├── release-notes-th.txt
+└── Application/
+    └── MiniTax.exe
+```
+
+The manifest must include:
+
+- Package format version.
+- Application identifier.
+- Target application version.
+- Minimum supported source version.
+- Supported operating system.
+- Supported architecture.
+- Required database schema version.
+- Target database schema version.
+- Release date.
+- Authorized file paths.
+- File checksums.
+- Migration requirements.
+
+Use semantic versioning.
+
+Examples:
+
+- 1.0.0
+- 1.0.1
+- 1.1.0
+- 2.0.0
+
+Use a trusted embedded public key to verify signed update manifests.
+
+Use a standard cryptographic signature implementation.
+
+Reject:
+
+- Unsigned production update packages.
+- Tampered packages.
+- Invalid signatures.
+- Incorrect application identifiers.
+- Incompatible operating systems.
+- Incompatible architectures.
+- Unsupported version transitions.
+- Unauthorized file paths.
+- Unsafe downgrades.
+
+Do not treat a checksum inside an unsigned package as proof of authenticity.
+
+Provide a developer-side build and signing tool.
+
+Keep the private signing key outside the application and source repository.
+
+Never distribute the private signing key to end users.
+
+Document signing key generation and secure release procedures.
+
+Do not ship a development signing key as a trusted production key.
+
+---
+
+## 43. OFFLINE UPDATE WORKFLOW
+
+Implement the following update process:
+
+1. User opens Settings.
+2. User selects อัปเดตโปรแกรม.
+3. User selects a local update package.
+4. Verify package format.
+5. Verify trusted digital signature.
+6. Verify file checksums.
+7. Validate version compatibility.
+8. Validate operating system and architecture.
+9. Check available disk space.
+10. Display Thai release notes.
+11. Request user confirmation.
+12. Prevent new financial writes.
+13. Create complete pre-update business data backups for all affected profiles.
+14. Preserve the previous application version.
+15. Abort if mandatory backup fails.
+16. Close SQLite connections safely.
+17. Close the main application.
+18. Launch MiniTaxUpdater.exe.
+19. Stage new application files.
+20. Replace authorized application files safely.
+21. Launch the new application in maintenance mode.
+22. Execute required database migrations.
+23. Verify database integrity.
+24. Verify startup health.
+25. Commit the update only after validation succeeds.
+26. Relaunch normal application operation.
+27. Record update history.
+
+Use a persistent update state journal.
+
+Support recovery after unexpected shutdown or power failure.
+
+Prevent new financial transactions until update verification completes.
+
+Do not allow simultaneous backup, restore and update operations that could corrupt data.
+
+---
+
+## 44. AUTOMATIC ROLLBACK AND UPDATE RECOVERY
+
+Implement a recoverable update process.
+
+If application replacement, migration or startup verification fails:
+
+- Stop the update.
+- Preserve diagnostic information.
+- Restore previous application files.
+- Restore pre-update database snapshots when necessary.
+- Verify restored database integrity.
+- Relaunch the previous working application.
+- Display an understandable Thai error message.
+- Record rollback history.
+
+Use persistent recovery state.
+
+If power failure occurs during an update, detect the incomplete update during the next launch.
+
+Resume or roll back safely according to the recorded state.
+
+Do not allow normal financial transactions until recovery completes.
+
+Never automatically restore an older database over newly issued financial documents.
+
+After an update has been committed and new business records have been created, do not perform destructive automatic database rollback.
+
+Require a safe, explicit recovery procedure.
+
+Preserve recovery files until successful completion.
+
+---
+
+## 45. FUTURE ONLINE UPDATE READINESS
+
+Prepare an extensible update architecture for future versions.
+
+Potential future features:
+
+- GitHub Releases integration.
+- Automatic update checking.
+- Update notifications.
+- Secure update downloading.
+- Stable and beta release channels.
+
+Do not implement an online update server in V1.0.
+
+Do not make internet access mandatory.
+
+Offline update packages must remain supported in future versions.
+
+---
+
+## 46. SECURITY AND PRIVACY
+
+Use secure Electron architecture.
+
+Requirements:
+
+- contextIsolation enabled.
+- nodeIntegration disabled in renderer.
+- Sandboxing where compatible.
+- Restricted preload API.
+- Validated IPC requests.
+- Parameterized SQL.
+- Restricted filesystem access.
+- Safe file dialogs.
+- Input validation.
+- Content Security Policy.
+- No arbitrary command execution.
+- No remote code loading.
+- No external telemetry by default.
+
+Protect backup extraction and update extraction against:
+
+- Path traversal.
+- Unauthorized file replacement.
+- Unsafe symbolic links.
+- Malicious archive contents.
+- Excessive archive expansion.
+
+Store business information locally.
+
+Do not transmit customer names, tax IDs, IMEI numbers, financial documents or business information to external AI services.
+
+SQLite is not encrypted by default.
+
+Do not claim database encryption unless actually implemented and tested.
+
+Provide guidance for:
+
+- Windows account permissions.
+- Disk encryption.
+- Secure backup storage.
+- Backup password management.
+- Physical computer security.
+
+Avoid collecting unnecessary personal information.
+
+Do not expose sensitive customer information in application logs.
+
+---
+
+## 47. APPLICATION SETTINGS
+
+Organize Settings into tabs.
+
+### ข้อมูลร้านค้า
+
+Business information and logo.
+
+### ภาษีมูลค่าเพิ่ม
+
+VAT registration, rates and effective dates.
+
+### เลขที่เอกสาร
+
+Prefixes and sequence configuration.
+
+### รูปแบบเอกสาร
+
+Templates and display preferences.
+
+### การพิมพ์
+
+Printer and paper preferences.
+
+### ฐานข้อมูล
+
+Database profiles, locations and integrity checks.
+
+### สำรองและกู้คืนข้อมูล
+
+Manual backup, automatic backup, destinations, retention, history and restoration.
+
+### อัปเดตโปรแกรม
+
+Offline updates, release notes, update history and recovery status.
+
+### การแสดงผล
+
+Light Mode, Dark Mode and interface preferences.
+
+### เกี่ยวกับโปรแกรม
+
+Application version, database version and local help.
+
+Do not expose unnecessary technical settings.
+
+---
+
+## 48. THAI TAX COMPLIANCE
+
+Design the application to support applicable Thai tax invoice and VAT reporting requirements.
+
+Consider:
+
+- Revenue Code Section 86/4.
+- Revenue Code Section 86/6.
+- Applicable Revenue Department notifications.
+- Full tax invoice requirements.
+- Abbreviated tax invoice eligibility.
+- Purchase VAT reporting.
+- Sales VAT reporting.
+- Credit notes.
+- Debit notes.
+- Document retention requirements.
+
+Use conditional validation according to document type and business status.
+
+Do not assume every field is mandatory for every transaction.
+
+Do not invent legal requirements.
+
+Document the official references and effective dates used for tax validation.
+
+If current legal requirements cannot be verified, flag the relevant rules for accountant review.
+
+The application prepares documents and reports for accounting and tax purposes.
+
+Do not claim that the application:
+
+- Automatically files ภ.พ.30.
+- Directly submits tax returns to the Revenue Department.
+- Is a certified e-Tax Invoice system.
+- Is a certified e-Receipt system.
+- Guarantees legal compliance without verification.
+
+Ordinary PDF documents are not automatically certified electronic tax invoices.
+
+V1.0 does not implement inventory or goods movement reports.
+
+Clearly document that the business may need to maintain additional legally required reports outside this application.
+
+Do not implement automatic government submission in V1.0.
+
+---
+
+## 49. FUTURE V2.0 READINESS
+
+Prepare extensible architecture for:
+
+- Purchase Orders (PO).
+- Sales Orders (SO).
+- Goods Receipt.
+- Stock In.
+- Stock Out.
+- Inventory management.
+- Product master.
+- Supplier master.
+- Warehouse management.
+- IMEI-based inventory tracking.
+- Cost tracking.
+- Product returns.
+- Profit and loss reporting.
+- Multi-user operation.
+- Multi-branch operation.
+
+Do not implement these modules in V1.0.
+
+Do not display unfinished future modules.
+
+Preserve stable identifiers and relational references so future purchasing and inventory modules can connect to existing sales documents.
+
+V1.0 must remain fully usable independently.
+
+V2.0 must be able to migrate the existing database without requiring users to re-enter historical information.
+
+---
+
+## 50. ERROR HANDLING
+
+Display understandable Thai error messages.
+
+Examples:
+
+- ไม่สามารถเปิดฐานข้อมูลได้
+- ไม่สามารถบันทึกข้อมูลได้
+- เลขที่เอกสารซ้ำ
+- กรุณาตรวจสอบข้อมูลที่จำเป็น
+- พื้นที่จัดเก็บข้อมูลไม่เพียงพอ
+- ไม่สามารถสร้างไฟล์ PDF ได้
+- ไม่สามารถเชื่อมต่อเครื่องพิมพ์ได้
+- ไม่สามารถเข้าถึงตำแหน่งสำรองข้อมูล
+- ไฟล์สำรองข้อมูลไม่สมบูรณ์
+- การกู้คืนข้อมูลไม่สำเร็จ
+- ลายเซ็นไฟล์อัปเดตไม่ถูกต้อง
+- ไม่สามารถอัปเดตโปรแกรมได้
+- ฐานข้อมูลไม่รองรับโปรแกรมเวอร์ชันนี้
+- ระบบได้กู้คืนโปรแกรมเวอร์ชันเดิมแล้ว
+
+Never show false success messages.
+
+Never hide database errors.
+
+Do not issue duplicate financial documents when retrying printing or PDF generation.
+
+Protect against duplicate submissions.
+
+Maintain recoverable states after unexpected termination.
+
+Provide useful diagnostic logs without exposing sensitive information.
+
+---
+
+## 51. TESTING REQUIREMENTS
+
+Create automated tests for critical business logic.
+
+### Financial tests
+
+- VAT-inclusive calculations.
+- VAT-exclusive calculations.
+- Discounts.
+- Rounding.
+- Zero-rated transactions.
+- VAT-exempt transactions.
+- Credit notes.
+- Debit notes.
+- Partial payments.
+- Thai amount-in-words conversion.
+
+### Document tests
+
+- Required fields.
+- Optional fields.
+- Full tax invoices.
+- Abbreviated tax invoices.
+- Receipts.
+- Combined invoices and receipts.
+- Unique numbering.
+- Duplicate submission prevention.
+- Cancellation.
+- Historical reprinting.
+- Historical snapshot preservation.
+
+### Reporting tests
+
+- Daily totals.
+- Weekly totals.
+- Monthly totals.
+- Quarterly totals.
+- Annual totals.
+- Multi-year comparison.
+- Tax period filtering.
+- Purchase VAT deductibility.
+- Prevention of duplicate sales counting.
+- Correct treatment of credit notes and debit notes.
+
+### Database tests
+
+- First-time initialization.
+- Data persistence after restart.
+- Database profile switching.
+- Schema migration.
+- Database integrity.
+- Failed migration recovery.
+- Missing database handling.
+- Large historical datasets.
+
+### Backup and restoration tests
+
+- Manual backup.
+- Automatic scheduled backup.
+- Missed backup recovery.
+- Backup while database is active.
+- Consistent document-file backup.
+- Backup to USB.
+- Backup to external storage.
+- Backup to NAS.
+- Unavailable destination handling.
+- Insufficient storage handling.
+- Backup retention.
+- Protected backups.
+- Corrupted backup rejection.
+- Encrypted backup, if enabled.
+- Complete restoration.
+- Restoration onto another computer.
+- Restoration into a new profile.
+- Failed restoration recovery.
+- Document numbering reconciliation.
+
+### Update tests
+
+- Signed package verification.
+- Tampered package rejection.
+- Unauthorized package rejection.
+- Version compatibility.
+- Offline application update.
+- Mandatory backup before update.
+- Application file replacement.
+- Database migration.
+- Failed update rollback.
+- Interrupted update recovery.
+- Power failure recovery scenarios.
+- Application restart.
+- Preservation of financial records.
+- Preservation of archived documents.
+- Preservation of document numbering.
+- Prevention of unsafe downgrades.
+
+### Windows tests
+
+- Windows 10 x64 compatibility.
+- Windows 11 x64 compatibility.
+- Portable executable launch.
+- Thai PDF rendering.
+- Printer operation.
+- Thai filenames.
+- Thai directory paths.
+- Operation without internet.
+- Operation without administrator privileges.
+
+Do not claim tests have passed unless actually executed successfully.
+
+---
+
+## 52. WINDOWS BUILD AND PACKAGING
+
+Configure Electron Builder for Windows portable x64 output.
+
+Provide build commands such as:
+
+```bash
+npm install
+npm run dev
+npm run test
+npm run build
+npm run dist:win
+```
+
+Provide additional commands for:
+
+- Building MiniTaxUpdater.exe.
+- Creating release packages.
+- Generating signing keys securely.
+- Signing update manifests.
+- Verifying update packages.
+
+Ensure native SQLite dependencies are rebuilt for the selected Electron runtime.
+
+Bundle all required runtime dependencies.
+
+Generate:
+
+```text
+MiniTax.exe
+MiniTaxUpdater.exe
+```
+
+Provide a complete initial distribution archive containing the required application and updater directory structure.
+
+Ensure persistent data remains outside temporary extraction directories.
+
+Provide:
+
+- Complete source code.
+- package.json.
+- TypeScript configuration.
+- Vite configuration.
+- Electron Main Process.
+- Preload script.
+- Shared repository interfaces.
+- Browser development adapter.
+- SQLite production adapter.
+- Database schema.
+- Migration scripts.
+- Backup manager.
+- Restore manager.
+- Offline updater source.
+- Update signing scripts.
+- Recovery logic.
+- Build configuration.
+- Test files.
+- README.md.
+
+If Google AI Studio cannot generate a Windows executable, provide complete source code and exact local Windows build instructions.
+
+Do not claim an EXE exists unless an actual executable has been generated.
+
+---
+
+## 53. USER DOCUMENTATION
+
+Provide Thai documentation covering:
+
+- วิธีเปิดโปรแกรม
+- วิธีตั้งค่าร้านค้า
+- วิธีตั้งค่าภาษีมูลค่าเพิ่ม
+- วิธีออกใบกำกับภาษี
+- วิธีออกใบเสร็จรับเงิน
+- วิธีบันทึกภาษีซื้อ
+- วิธีค้นหาเอกสารย้อนหลัง
+- วิธีค้นหา IMEI
+- วิธีพิมพ์เอกสารย้อนหลัง
+- วิธีดูยอดขายรายปี
+- วิธีเปรียบเทียบยอดขายหลายปี
+- วิธีส่งออกรายงานให้สำนักงานบัญชี
+- วิธีสำรองข้อมูลทันที
+- วิธีตั้งค่าสำรองข้อมูลอัตโนมัติ
+- วิธีเลือกตำแหน่งสำรองข้อมูล
+- วิธีกู้คืนข้อมูล
+- วิธีย้ายเครื่อง
+- วิธีเปลี่ยนฐานข้อมูล
+- วิธีอัปเดตโปรแกรมแบบ Offline
+- วิธีตรวจสอบเวอร์ชันโปรแกรม
+- วิธีดำเนินการเมื่ออัปเดตไม่สำเร็จ
+
+Explain that minitax.db is the actual SQLite database file.
+
+Explain that application files and business data are separate.
+
+Explain that users should manage backups and restoration through the application.
+
+Warn users not to directly edit issued financial records using external database editors.
+
+Explain the risks of restoring an outdated backup.
+
+Explain that copying a backup to another computer does not create real-time synchronization.
+
+---
+
+## 54. DEVELOPER DOCUMENTATION
+
+Provide developer documentation covering:
+
+- Project architecture.
+- Source directory structure.
+- Development commands.
+- Production build commands.
+- Electron IPC architecture.
+- Repository adapter architecture.
+- SQLite schema.
+- Database migrations.
+- Financial calculation rules.
+- Document numbering.
+- Backup archive format.
+- Restore workflow.
+- Update package format.
+- Cryptographic signing.
+- Updater architecture.
+- Rollback and recovery workflow.
+- Release management.
+- Future V2.0 development.
+
+Document how to release:
+
+- V1.0.1 bug fixes.
+- V1.1.0 feature updates.
+- V2.0.0 database schema upgrades.
+
+Explain how to generate a signed update package without including user data.
+
+Never include production customer information in source code or release packages.
+
+---
+
+## 55. FINAL ACCEPTANCE CRITERIA
+
+V1.0 is considered complete only when:
+
+- Thai UI is functional.
+- All seven primary menus work.
+- First-time setup works.
+- Required fields are validated correctly.
+- Optional fields can remain empty.
+- VAT calculations are accurate.
+- Document numbers cannot be duplicated.
+- Tax invoices can be issued.
+- Receipts can be issued.
+- Historical documents can be viewed.
+- Historical documents can be printed.
+- IMEI searches work.
+- Purchase VAT can be recorded.
+- Sales VAT reports can be generated.
+- Annual reports work.
+- Multi-year comparisons work.
+- Related invoices and receipts are not counted twice.
+- SQLite data persists after restart.
+- Multiple database profiles work.
+- Manual backup works.
+- Automatic backup works.
+- External backup destinations work.
+- Complete restoration works.
+- Migration to another computer works.
+- Database upgrades preserve existing data.
+- Offline update packages are verified securely.
+- Offline application updates work.
+- Failed update rollback works.
+- Interrupted update recovery works.
+- PDF exports work.
+- Excel exports work.
+- Accounting export packages work.
+- Windows portable packaging is verified.
+- Normal operation works offline.
+- No external server is required.
+- No unfinished V2.0 modules appear.
+
+Do not mark native desktop functionality as complete based only on browser simulation.
+
+---
+
+## 56. IMPLEMENTATION ORDER
+
+Start building the actual application immediately.
+
+Do not respond with only a project plan or static mockup.
+
+Implement in this order:
+
+### Phase 1 — Foundation
+
+- Project architecture.
+- Shared types.
+- Repository interfaces.
+- Financial calculation engine.
+- Validation engine.
+- Thai application layout.
+
+### Phase 2 — Business Functions
+
+- First-time setup.
+- Customer management.
+- Document issuance.
+- VAT calculation.
+- Document history.
+- Purchase VAT.
+- Dashboard.
+- Multi-year reporting.
+- PDF and Excel exports.
+- Accounting export packages.
+
+### Phase 3 — Production Database
+
+- Electron integration.
+- Secure preload API.
+- SQLite production adapter.
+- Database schema.
+- Migrations.
+- Database profile management.
+
+### Phase 4 — Data Protection
+
+- Backup manager.
+- Automatic backup scheduler.
+- Backup verification.
+- Restore manager.
+- Database integrity checks.
+- Computer migration workflow.
+
+### Phase 5 — Application Updates
+
+- Offline update interface.
+- Update package validation.
+- Digital signature verification.
+- Separate updater executable.
+- Database migration integration.
+- Rollback manager.
+- Interrupted update recovery.
+
+### Phase 6 — Release
+
+- Automated testing.
+- Windows packaging.
+- Developer documentation.
+- Thai user documentation.
+- Initial distribution archive.
+- Release and update signing tools.
+
+Build reusable components.
+
+Keep business logic separate from UI components.
+
+Use the same financial calculation engine in development and production.
+
+Do not create decorative buttons without working actions.
+
+If native functionality cannot run in browser preview, clearly identify the limitation and implement the actual production code separately.
+
+Maintain a development checklist showing:
+
+- Implemented features.
+- Tested features.
+- Browser-only simulated features.
+- Native features requiring Windows verification.
+- Remaining blockers.
+
+Do not silently omit required features.
+
+Do not simplify away financial accuracy, historical reporting, backup integrity, restoration safety or update security.
+
+---
+
+## 57. FINAL PROJECT DIRECTIVE
+
+The final application must be:
+
+- Simple enough for a mobile phone shop owner.
+- Fully Thai-language.
+- Offline-first.
+- Portable on supported Windows systems.
+- Powered by SQLite.
+- Capable of continuous multi-year operation.
+- Capable of issuing tax invoices and receipts.
+- Capable of historical document retrieval and printing.
+- Capable of preparing accounting and VAT reports.
+- Capable of automatic and manual backups.
+- Capable of restoring complete business information.
+- Capable of moving business data to another computer.
+- Capable of secure offline application updates.
+- Capable of recovering from failed updates.
+- Ready for future V2.0 inventory and purchasing modules.
+
+The user must not need to manually manage SQLite files during normal operation.
+
+The application must protect existing business data throughout its entire lifecycle.
+
+**BUILD MINITAX LITE V1.0 — MOBILE SHOP EDITION NOW.**
+
+**END OF MASTER PROMPT — FINAL COMPLETE EDITION**

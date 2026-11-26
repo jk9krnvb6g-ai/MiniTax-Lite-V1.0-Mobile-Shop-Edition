@@ -1,0 +1,6 @@
+{
+  "name": "MiniTax Lite V1.0 — Mobile Shop Edition",
+  "description": "ระบบออกใบกำกับภาษี ใบเสร็จรับเงิน และจัดการภาษีสำหรับร้านโทรศัพท์มือถือ (Offline-First Desktop & SQLite Architecture)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
