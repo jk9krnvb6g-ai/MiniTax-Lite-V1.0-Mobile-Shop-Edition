@@ -22,6 +22,11 @@ test('1. Package configuration, lockfile sync, and offline Vite base path', () =
   assert.ok(pkg.dependencies['better-sqlite3']);
   assert.ok(pkg.devDependencies['electron']);
   assert.ok(pkg.devDependencies['electron-builder']);
+  assert.equal(pkg.devDependencies['typescript'], '5.9.3');
+  assert.equal(pkg.dependencies['vite'], undefined);
+  assert.equal(pkg.dependencies['@vitejs/plugin-react'], undefined);
+  assert.equal(pkg.dependencies['@tailwindcss/vite'], undefined);
+  assert.ok(pkg.devDependencies['vite']);
   assert.equal(pkg.dependencies['@google/genai'], undefined);
   assert.equal(pkg.dependencies['express'], undefined);
   assert.ok(pkg.build?.asarUnpack?.includes('**/*.node'));
@@ -34,6 +39,12 @@ test('1. Package configuration, lockfile sync, and offline Vite base path', () =
   const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
   assert.equal(lock.name, 'minitax-lite');
   assert.equal(lock.version, '1.1.0');
+  const lockKeys = Object.keys(lock.packages || {});
+  assert.equal(lock.packages?.['node_modules/typescript']?.version, '5.9.3');
+  assert.equal(lockKeys.some((k) => k.includes('@typescript/typescript-')), false);
+  assert.ok(lockKeys.includes('node_modules/@esbuild/win32-x64'));
+  assert.ok(lockKeys.includes('node_modules/@rolldown/binding-win32-x64-msvc'));
+  assert.ok(lockKeys.includes('node_modules/@tailwindcss/oxide-win32-x64-msvc'));
 
   const viteCfg = fs.readFileSync(path.join(ROOT_DIR, 'vite.config.ts'), 'utf8');
   assert.ok(viteCfg.includes("base: './'"), "vite.config.ts must specify base: './' for Electron offline loading");

@@ -23,11 +23,14 @@ jobs:
           cache: 'npm'
           cache-dependency-path: package-lock.json
 
-      - name: 3. Install dependencies cleanly (npm ci)
-        run: npm ci
+      - name: 3. Install dependencies cleanly (npm ci --include=optional)
+        run: npm ci --include=optional
 
-      - name: 4. Run TypeScript check (npm run lint)
-        run: npm run lint
+      - name: 4. Verify TypeScript version (5.9.3) and run lint check (npm run lint)
+        run: |
+          npx tsc --version
+          node -e "const pkg=require('./package.json'); if(pkg.devDependencies.typescript !== '5.9.3') throw new Error('Expected exact typescript 5.9.3');"
+          npm run lint
 
       - name: 5. Run unit test suite (npm test)
         run: npm test

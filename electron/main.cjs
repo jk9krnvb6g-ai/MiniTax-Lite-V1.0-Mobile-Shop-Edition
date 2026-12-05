@@ -27,7 +27,15 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const https = require('https');
+const crypto = require('crypto');
 const maintenance = require('./maintenanceEngine.cjs');
+
+function createAuditLogId() {
+  if (typeof crypto.randomUUID === 'function') {
+    return `log-${crypto.randomUUID()}`;
+  }
+  return `log-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 // Handle CLI updater invocation before GUI initialization (avoids external node.exe requirement)
 if (Array.isArray(process.argv) && process.argv.includes('--updater-mode')) {
@@ -382,7 +390,7 @@ function saveSettingsToDb(db, dirs, partial) {
   db.prepare(
     `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
      VALUES (?, 'UPDATE_SETTINGS', 'SETTINGS', 'Default', ?, 'DESKTOP', ?)`
-  ).run(`log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, nowIso, 'บันทึกการตั้งค่าร้านค้าและระบบลงฐานข้อมูล SQLite');
+  ).run(createAuditLogId(), nowIso, 'บันทึกการตั้งค่าร้านค้าและระบบลงฐานข้อมูล SQLite');
 
   return updated;
 }
@@ -457,7 +465,7 @@ function saveCustomerToDb(db, customerInput) {
     `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
      VALUES (?, ?, 'CUSTOMER', ?, ?, 'DESKTOP', ?)`
   ).run(
-    `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createAuditLogId(),
     existing ? 'UPDATE_CUSTOMER' : 'CREATE_CUSTOMER',
     id,
     nowIso,
@@ -776,7 +784,7 @@ function saveDraftDocumentToDb(db, doc) {
     db.prepare(
       `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
        VALUES (?, 'SAVE_DRAFT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
-    ).run(`log-${Date.now()}`, docId, nowIso, `บันทึกฉบับร่าง ${draftNumber}`);
+    ).run(createAuditLogId(), docId, nowIso, `บันทึกฉบับร่าง ${draftNumber}`);
 
     return {
       ...doc,
@@ -991,7 +999,7 @@ function issueDocumentTransactional(db, payload, status = 'ISSUED', settingsOver
       `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
        VALUES (?, 'ISSUE_DOCUMENT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
     ).run(
-      `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createAuditLogId(),
       docId,
       nowIso,
       `ออกเอกสาร ${docNo}${contractNumber ? ` (สัญญา ${contractNumber})` : ''}`
@@ -1034,7 +1042,7 @@ function cancelDocumentTransactional(db, docId, reason) {
       `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
        VALUES (?, 'CANCEL_DOCUMENT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
     ).run(
-      `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createAuditLogId(),
       docId,
       nowIso,
       `ยกเลิกเอกสาร ${existing.document_number} สาเหตุ: ${cleanReason}`
@@ -1139,7 +1147,7 @@ function savePurchaseVatToDb(db, recordInput) {
   db.prepare(
     `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
      VALUES (?, 'SAVE_PURCHASE_VAT', 'PURCHASE_VAT', ?, ?, 'DESKTOP', ?)`
-  ).run(`log-${Date.now()}`, id, nowIso, `บันทึกภาษีซื้อ ${cleanInvNo} จาก ${recordInput.supplierName}`);
+  ).run(createAuditLogId(), id, nowIso, `บันทึกภาษีซื้อ ${cleanInvNo} จาก ${recordInput.supplierName}`);
 
   return {
     ...recordInput,
@@ -1230,7 +1238,7 @@ function runIntegrityCheckOnDb(db) {
     `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
      VALUES (?, 'INTEGRITY_CHECK', 'DATABASE', 'Default', ?, 'DESKTOP', ?)`
   ).run(
-    `log-${Date.now()}`,
+    createAuditLogId(),
     checkedAt,
     `ตรวจสอบความสมบูรณ์ฐานข้อมูล SQLite ปกติ (${docCount} เอกสาร, ${seqCount} ลำดับเลขที่)`
   );
@@ -1307,7 +1315,7 @@ function reconcileSequencesOnDb(db) {
     db.prepare(
       `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
        VALUES (?, 'RECONCILE_SEQUENCES', 'DATABASE', 'Default', ?, 'DESKTOP', ?)`
-    ).run(`log-${Date.now()}`, nowIso, 'ตรวจสอบและซิงค์ลำดับเลขที่เอกสารใน SQLite เรียบร้อยแล้ว');
+    ).run(createAuditLogId(), nowIso, 'ตรวจสอบและซิงค์ลำดับเลขที่เอกสารใน SQLite เรียบร้อยแล้ว');
   });
   tx();
 
@@ -1449,7 +1457,7 @@ async function restoreFullJsonStateToDb(db, dirs, jsonContent) {
       `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
        VALUES (?, 'RESTORE_BACKUP', 'RESTORE', 'Default', ?, 'DESKTOP', ?)`
     ).run(
-      `log-${Date.now()}`,
+      createAuditLogId(),
       nowIso,
       `กู้คืนข้อมูลลง SQLite สำเร็จ (${parsed.documents.length} เอกสาร, ${parsed.customers.length} ลูกค้า)`
     );
@@ -1475,7 +1483,7 @@ function clearAllDataInDb(db, dirs) {
     db.prepare(
       `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
        VALUES (?, 'CLEAR_ALL_DATA', 'DATABASE', 'Default', ?, 'DESKTOP', ?)`
-    ).run(`log-${Date.now()}`, nowIso, 'ล้างข้อมูลทั้งหมดในฐานข้อมูล SQLite โดยคำสั่งผู้ดูแลร้าน');
+    ).run(createAuditLogId(), nowIso, 'ล้างข้อมูลทั้งหมดในฐานข้อมูล SQLite โดยคำสั่งผู้ดูแลร้าน');
   });
   tx();
   return loadInitialStateFromDb(db, dirs);
