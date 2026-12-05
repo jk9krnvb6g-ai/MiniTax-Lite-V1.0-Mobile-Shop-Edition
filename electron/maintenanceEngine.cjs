@@ -67,6 +67,27 @@ function getPortablePaths(portableRootDir) {
   };
 }
 
+function stripUtf8Bom(text) {
+  if (typeof text !== 'string') return '';
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function readJsonFileSafe(filePath) {
+  const raw = fs.readFileSync(filePath, 'utf8');
+  return JSON.parse(stripUtf8Bom(raw));
+}
+
+function writeJsonNoBomSync(filePath, data) {
+  const jsonText = typeof data === 'string' ? stripUtf8Bom(data) : JSON.stringify(data, null, 2);
+  fs.writeFileSync(filePath, jsonText, 'utf8');
+}
+
+function readPortableConfig(portableRootDir) {
+  const dirs = getPortablePaths(portableRootDir);
+  if (!fs.existsSync(dirs.configFile)) return null;
+  return readJsonFileSafe(dirs.configFile);
+}
+
 function ensurePortableLayout(portableRootDir) {
   const dirs = getPortablePaths(portableRootDir);
   [
@@ -92,7 +113,7 @@ function ensurePortableLayout(portableRootDir) {
       appName: 'MiniTax Lite',
       version: MINITAX_APP_VERSION,
       schemaVersion: MINITAX_SCHEMA_VERSION,
-      edition: 'Simple Mobile Shop Edition — SAM-DEV V1.3 Desktop',
+      edition: 'Simple Mobile Shop Edition - SAM-DEV V1.3 Desktop',
       databasePath: 'Data/minitax.db',
       backupPath: 'Backup',
       documentsPath: 'Documents',
@@ -112,7 +133,7 @@ function ensurePortableLayout(portableRootDir) {
         yearly: 5
       }
     };
-    fs.writeFileSync(dirs.configFile, JSON.stringify(initialConfig, null, 2), 'utf8');
+    writeJsonNoBomSync(dirs.configFile, initialConfig);
   }
 
   return dirs;
@@ -134,7 +155,7 @@ function acquireMaintenanceLock(portableRootDir, operationName) {
   const dirs = ensurePortableLayout(portableRootDir);
   if (fs.existsSync(dirs.lockFile)) {
     try {
-      const content = JSON.parse(fs.readFileSync(dirs.lockFile, 'utf8'));
+      const content = readJsonFileSafe(dirs.lockFile);
       const ageMs = Date.now() - new Date(content.createdAt || 0).getTime();
       if (ageMs < 15 * 60 * 1000) {
         return {
@@ -434,7 +455,7 @@ function listRecoverySnapshots(portableRootDir, currentSchemaVersion = MINITAX_S
       };
       if (fs.existsSync(metaPath)) {
         try {
-          meta = { ...meta, ...JSON.parse(fs.readFileSync(metaPath, 'utf8')) };
+          meta = { ...meta, ...readJsonFileSafe(metaPath) };
         } catch {
           // ignore invalid meta
         }
@@ -613,5 +634,9 @@ module.exports = {
   createPreUpdateBackup,
   checkRollbackCompatibility,
   listRecoverySnapshots,
-  evaluateDesktopHealth
+  evaluateDesktopHealth,
+  stripUtf8Bom,
+  readJsonFileSafe,
+  writeJsonNoBomSync,
+  readPortableConfig
 };

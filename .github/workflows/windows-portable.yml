@@ -35,7 +35,7 @@ jobs:
       - name: 5. Run unit test suite (npm test)
         run: npm test
 
-      - name: 6. Validate PowerShell 5.1 syntax & UTF-8 BOM + ASCII .bat files
+      - name: 6. Validate PowerShell 5.1 syntax, UTF-8 BOM, and ASCII batch wrappers
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -64,14 +64,14 @@ jobs:
       - name: 7. Build Vite production frontend (dist/)
         run: npm run build
 
-      - name: 8. Rebuild / verify Electron native dependencies (better-sqlite3)
+      - name: 8. Rebuild and verify Electron native dependencies (better-sqlite3)
         run: npm run electron:rebuild
 
       - name: 9. Build Windows Portable Executable (dist-electron/MiniTax.exe)
         run: npm run dist:win
 
-      - name: 10. Verify MiniTax.exe exists & valid Windows PE header
-        shell: powershell
+      - name: 10. Verify MiniTax.exe exists and has valid Windows PE header
+        shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $exe = "dist-electron/MiniTax.exe"
@@ -95,7 +95,7 @@ jobs:
           Write-Host ("Verified MiniTax.exe size: {0:N1} MB (PE MZ header OK)" -f ($item.Length / 1MB))
 
       - name: 11. Assemble MiniTax Portable Directory (release/MiniTax)
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           if (Test-Path "release") { Remove-Item -Recurse -Force "release" }
@@ -128,7 +128,7 @@ jobs:
             appName = "MiniTax Lite"
             version = "1.1.0"
             schemaVersion = 2
-            edition = "Simple Mobile Shop Edition — SAM-DEV V1.3 Desktop"
+            edition = "Simple Mobile Shop Edition - SAM-DEV V1.3 Desktop"
             databasePath = "Data/minitax.db"
             backupPath = "Backup"
             documentsPath = "Documents"
@@ -148,10 +148,19 @@ jobs:
               yearly = 5
             }
           } | ConvertTo-Json -Depth 4
-          [System.IO.File]::WriteAllText("$root/config.json", $cfg, [System.Text.Encoding]::UTF8)
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $cfgPath = Join-Path (Resolve-Path $root).Path "config.json"
+          [System.IO.File]::WriteAllText($cfgPath, $cfg, $utf8NoBom)
+
+          $cfgBytes = [System.IO.File]::ReadAllBytes($cfgPath)
+          if ($cfgBytes.Length -ge 3 -and $cfgBytes[0] -eq 0xEF -and $cfgBytes[1] -eq 0xBB -and $cfgBytes[2] -eq 0xBF) {
+            throw "config.json must be UTF-8 without BOM!"
+          }
+          node -e "const fs=require('fs'); const c=JSON.parse(fs.readFileSync(process.argv[1],'utf8')); if(c.version!=='1.1.0') throw new Error('Invalid config version');" "$cfgPath"
+          Write-Host "Verified release/MiniTax assembled and config.json (UTF-8 no BOM) parsed cleanly."
 
       - name: 12. Package Portable ZIP (MiniTax_Lite_V1.1_Windows_x64_Portable.zip)
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $portableZip = "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip"
@@ -159,20 +168,39 @@ jobs:
           if (-not (Test-Path -LiteralPath $portableZip)) {
             throw "Failed to create $portableZip"
           }
+          $zipSize = (Get-Item -LiteralPath $portableZip).Length
+          if ($zipSize -lt 10485760) {
+            throw "Portable ZIP is unexpectedly small ($zipSize bytes)."
+          }
+          Write-Host ("Created Portable ZIP ({0:N1} MB): {1}" -f ($zipSize / 1MB), $portableZip)
 
-      - name: 13. Verify Extracted Portable ZIP, PS 5.1 Encoding, Install_MiniTax.bat & Check_MiniTax.bat
+      - name: 13. Extract ZIP outside TEMP and verify with Windows PowerShell 5.1 & batch scripts
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          $verifyBase = Join-Path $env:RUNNER_TEMP ("minitax_portable_verify_" + [Guid]::NewGuid().ToString("N"))
-          Expand-Archive -Path "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -DestinationPath $verifyBase -Force
-          $portableDir = Join-Path $verifyBase "MiniTax"
-          if (-not (Test-Path -LiteralPath (Join-Path $portableDir "MiniTax.exe"))) {
+          $stagingBase = Join-Path $env:GITHUB_WORKSPACE ("_ci_portable_verify_" + [Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $stagingBase | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "MINITAX_CI_SMOKE_DIR=$stagingBase"
+
+          Expand-Archive -Path "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -DestinationPath $stagingBase -Force
+          $portableDir = Join-Path $stagingBase "MiniTax"
+          $exePath = Join-Path $portableDir "MiniTax.exe"
+          if (-not (Test-Path -LiteralPath $exePath)) {
             throw "MiniTax.exe missing inside extracted Portable ZIP!"
           }
+          $requiredDirs = @("Data", "Documents", "Attachments", "Backup", "Reports", "Assets", "System", "Tools", "docs")
+          foreach ($d in $requiredDirs) {
+            if (-not (Test-Path -LiteralPath (Join-Path $portableDir $d) -PathType Container)) {
+              throw "Missing required portable directory after ZIP extraction: $d"
+            }
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $portableDir "config.json") -PathType Leaf)) {
+            throw "Missing config.json after ZIP extraction!"
+          }
+
           $psScript = Join-Path $portableDir "Tools\MiniTaxMaintenance.ps1"
           $psBytes = [System.IO.File]::ReadAllBytes($psScript)
-          if ($psBytes[0] -ne 0xEF -or $psBytes[1] -ne 0xBB -or $psBytes[2] -ne 0xBF) {
+          if ($psBytes.Length -lt 3 -or $psBytes[0] -ne 0xEF -or $psBytes[1] -ne 0xBB -or $psBytes[2] -ne 0xBF) {
             throw "Extracted MiniTaxMaintenance.ps1 lost UTF-8 BOM!"
           }
           $tokens = $null
@@ -191,57 +219,105 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "Check_MiniTax.bat exited with code $LASTEXITCODE"
           }
+          Write-Host "Verified extracted ZIP structure and Windows PowerShell 5.1 Install/Check batch scripts."
 
-          Write-Host "14. Running headless Windows startup + SQLite WAL smoke test (--smoke-test)..."
-          $env:PORTABLE_EXECUTABLE_DIR = $portableDir
-          $smokeExe = Join-Path $portableDir "MiniTax.exe"
-          $smokeOut1 = & $smokeExe --smoke-test 2>&1
-          $code1 = $LASTEXITCODE
-          $smokeOut1 | ForEach-Object { Write-Host $_ }
-          if ($code1 -ne 0) {
-            throw "First MiniTax.exe --smoke-test exited with code $code1"
-          }
-          $dbPath = Join-Path $portableDir "Data\minitax.db"
-          if (-not (Test-Path -LiteralPath $dbPath) -or (Get-Item -LiteralPath $dbPath).Length -lt 4096) {
-            throw "SQLite database Data\minitax.db was not created properly during smoke test!"
-          }
-          if (Test-Path -LiteralPath (Join-Path $env:TEMP "Data\minitax.db")) {
-            throw "CRITICAL: Database was mistakenly created inside TEMP folder!"
-          }
-
-          Write-Host "Running second startup smoke test to verify restart & persistence..."
-          $smokeOut2 = & $smokeExe --smoke-test 2>&1
-          $code2 = $LASTEXITCODE
-          $smokeOut2 | ForEach-Object { Write-Host $_ }
-          if ($code2 -ne 0) {
-            throw "Second MiniTax.exe --smoke-test failed with code $code2"
-          }
-
-          Remove-Item -LiteralPath $verifyBase -Recurse -Force -ErrorAction SilentlyContinue
-
-      - name: 15. Generate SHA256SUMS.txt & Release Notes
-        shell: powershell
+      - name: 14. Run SQLite WAL initialization and restart persistence smoke tests
+        shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $stagingBase = $env:MINITAX_CI_SMOKE_DIR
+          if (-not $stagingBase -or -not (Test-Path -LiteralPath $stagingBase)) {
+            throw "MINITAX_CI_SMOKE_DIR is not set or missing."
+          }
+          $portableDir = Join-Path $stagingBase "MiniTax"
+          $smokeExe = Join-Path $portableDir "MiniTax.exe"
+          $dbPath = Join-Path $portableDir "Data\minitax.db"
+          $docsLeakDb = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "MiniTax\Data\minitax.db"
+          $tempLeakDb = Join-Path $env:TEMP "Data\minitax.db"
+          $runnerTempLeakDb = if ($env:RUNNER_TEMP) { Join-Path $env:RUNNER_TEMP "Data\minitax.db" } else { "" }
+
+          function Invoke-SmokeRun {
+            param([string]$RunLabel)
+            $stdoutFile = Join-Path $stagingBase "${RunLabel}_stdout.log"
+            $stderrFile = Join-Path $stagingBase "${RunLabel}_stderr.log"
+            $env:PORTABLE_EXECUTABLE_DIR = $portableDir
+            $proc = Start-Process -FilePath $smokeExe -ArgumentList "--smoke-test" -WorkingDirectory $portableDir -PassThru -NoNewWindow -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+            $finished = $proc.WaitForExit(60000)
+            if (-not $finished) {
+              try { $proc.Kill($true) } catch {}
+              throw "$RunLabel timed out after 60 seconds waiting for MiniTax.exe --smoke-test"
+            }
+            $outText = if (Test-Path -LiteralPath $stdoutFile) { Get-Content -LiteralPath $stdoutFile -Raw } else { "" }
+            $errText = if (Test-Path -LiteralPath $stderrFile) { Get-Content -LiteralPath $stderrFile -Raw } else { "" }
+            Write-Host "[$RunLabel stdout]`n$outText"
+            if ($errText) { Write-Host "[$RunLabel stderr]`n$errText" }
+            if ($proc.ExitCode -ne 0) {
+              throw "$RunLabel exited with non-zero code $($proc.ExitCode)"
+            }
+            if ($outText -notmatch "\[SMOKE_TEST_PASS\]") {
+              throw "$RunLabel did not emit [SMOKE_TEST_PASS] marker"
+            }
+          }
+
+          try {
+            Invoke-SmokeRun -RunLabel "smoke_run_1"
+
+            if (-not (Test-Path -LiteralPath $dbPath) -or (Get-Item -LiteralPath $dbPath).Length -lt 4096) {
+              throw "SQLite database Data\minitax.db was not created properly during first smoke test!"
+            }
+
+            $uuid1 = node -e "const DB=require('better-sqlite3'); const db=new DB(process.argv[1],{readonly:true}); const chk=db.pragma('integrity_check',{simple:true}); const jm=db.pragma('journal_mode',{simple:true}); const meta=db.prepare('SELECT database_uuid, schema_version FROM app_metadata LIMIT 1').get(); if(String(chk).toLowerCase()!=='ok') throw new Error('integrity_check='+chk); if(String(jm).toLowerCase()!=='wal') throw new Error('journal_mode='+jm); if(!meta || Number(meta.schema_version)!==2) throw new Error('unexpected schema_version'); console.log(meta.database_uuid); db.close();" "$dbPath"
+            $uuid1 = $uuid1.Trim()
+            if (-not $uuid1) { throw "Failed to read database_uuid after first smoke test." }
+            Write-Host "Run 1 SQLite WAL verified (integrity_check=ok, journal_mode=wal, schema=v2, uuid=$uuid1)"
+
+            Invoke-SmokeRun -RunLabel "smoke_run_2"
+
+            $uuid2 = node -e "const DB=require('better-sqlite3'); const db=new DB(process.argv[1],{readonly:true}); const chk=db.pragma('integrity_check',{simple:true}); const jm=db.pragma('journal_mode',{simple:true}); const meta=db.prepare('SELECT database_uuid, schema_version FROM app_metadata LIMIT 1').get(); if(String(chk).toLowerCase()!=='ok') throw new Error('integrity_check='+chk); if(String(jm).toLowerCase()!=='wal') throw new Error('journal_mode='+jm); console.log(meta.database_uuid); db.close();" "$dbPath"
+            $uuid2 = $uuid2.Trim()
+            if ($uuid2 -ne $uuid1) {
+              throw "Database did not persist across restart! Run1=$uuid1 Run2=$uuid2"
+            }
+            Write-Host "Run 2 SQLite restart persistence verified (uuid unchanged: $uuid2)"
+
+            if (Test-Path -LiteralPath $tempLeakDb) {
+              throw "CRITICAL: Database mistakenly created in TEMP: $tempLeakDb"
+            }
+            if ($runnerTempLeakDb -and (Test-Path -LiteralPath $runnerTempLeakDb)) {
+              throw "CRITICAL: Database mistakenly created in RUNNER_TEMP: $runnerTempLeakDb"
+            }
+            if (Test-Path -LiteralPath $docsLeakDb) {
+              throw "CRITICAL: Database mistakenly created in Documents/MiniTax: $docsLeakDb"
+            }
+            Write-Host "Verified zero DB leakage into TEMP or Documents/MiniTax."
+          } finally {
+            Remove-Item -LiteralPath $stagingBase -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: 15. Generate SHA256SUMS.txt and Thai Release Notes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           $portableZip = "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip"
           $exeFile = "dist-electron/MiniTax.exe"
           $sums = @(
             ("{0}  MiniTax.exe" -f (Get-FileHash $exeFile -Algorithm SHA256).Hash.ToLowerInvariant()),
             ("{0}  MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -f (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLowerInvariant())
           )
-          [System.IO.File]::WriteAllLines("release/SHA256SUMS.txt", $sums, [System.Text.Encoding]::UTF8)
+          [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path "release").Path "SHA256SUMS.txt"), $sums, $utf8NoBom)
 
           $notes = @(
-            "# MiniTax Lite V1.1.0 — Windows x64 Portable Release (SAM-DEV V1.3)",
+            "# MiniTax Lite V1.1.0 - Windows x64 Portable Release (SAM-DEV V1.3)",
             "",
             "## วิธีติดตั้งใช้งานบน Windows 10 / 11 (64-bit)",
-            "1. ดาวน์โหลดไฟล์ `MiniTax_Lite_V1.1_Windows_x64_Portable.zip` (ไม่ใช่ Source Code ZIP)",
-            "2. แตกไฟล์ไว้ใน `D:\MiniTax` (หลีกเลี่ยง C:\Program Files)",
-            "3. รัน `Tools\Install_MiniTax.bat` เพื่อตรวจสอบความพร้อม (ไม่ลบข้อมูลเดิม)",
-            "4. ดับเบิลคลิก `MiniTax.exe` เพื่อเปิดใช้งานแบบออฟไลน์ 100%",
+            "1. ดาวน์โหลดไฟล์ MiniTax_Lite_V1.1_Windows_x64_Portable.zip (ไม่ใช่ Source Code ZIP)",
+            "2. แตกไฟล์ไว้ใน D:\MiniTax (หลีกเลี่ยง C:\Program Files)",
+            "3. รัน Tools\Install_MiniTax.bat เพื่อตรวจสอบความพร้อม (ไม่ลบข้อมูลเดิม)",
+            "4. ดับเบิลคลิก MiniTax.exe เพื่อเปิดใช้งานแบบออฟไลน์ 100%",
             "",
             "## สถานะแพ็กเกจอัปเดตออฟไลน์",
-            "- Update Package ZIP ยังไม่ได้สร้างเป็นรุ่นลงนามจริง (Blocked จนกว่าจะตั้งค่า Ed25519 Release Signing Key)",
+            "- Update Package ZIP: BLOCKED (ยังไม่สร้างแพ็กเกจลงนามจนกว่าจะตั้งค่า Ed25519 Release Signing Key)",
             "",
             "## ตรวจสอบความถูกต้องไฟล์ (SHA-256)",
             '```',
@@ -249,7 +325,7 @@ jobs:
             $sums[1],
             '```'
           ) -join "`r`n"
-          [System.IO.File]::WriteAllText("release/RELEASE_NOTES_V1.1_TH.md", $notes, [System.Text.Encoding]::UTF8)
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "release").Path "RELEASE_NOTES_V1.1_TH.md"), $notes, $utf8NoBom)
 
       - name: 16. Upload Windows Portable Build Artifacts
         uses: actions/upload-artifact@v4

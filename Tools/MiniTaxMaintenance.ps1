@@ -90,6 +90,8 @@ function Test-ValidPortableExe {
     }
 }
 
+$Utf8NoBomEncoding = New-Object System.Text.UTF8Encoding($false)
+
 function Test-DirectoryWritable {
     param([string]$TargetDir)
     try {
@@ -97,7 +99,7 @@ function Test-DirectoryWritable {
             New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
         }
         $probe = Join-Path $TargetDir (".write_probe_" + [Guid]::NewGuid().ToString("N") + ".tmp")
-        [System.IO.File]::WriteAllText($probe, "ok", [System.Text.Encoding]::UTF8)
+        [System.IO.File]::WriteAllText($probe, "ok", $Utf8NoBomEncoding)
         Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
         return $true
     } catch {
@@ -118,7 +120,7 @@ function Ensure-PortableStructure {
             appName = "MiniTax Lite"
             version = "1.1.0"
             schemaVersion = 2
-            edition = "Simple Mobile Shop Edition — SAM-DEV V1.3 Desktop"
+            edition = "Simple Mobile Shop Edition - SAM-DEV V1.3 Desktop"
             databasePath = "Data/minitax.db"
             backupPath = "Backup"
             documentsPath = "Documents"
@@ -132,7 +134,7 @@ function Ensure-PortableStructure {
             autoBackupOnStart = $true
             autoBackupOnClose = $true
         } | ConvertTo-Json -Depth 4
-        [System.IO.File]::WriteAllText($ConfigFile, $defaultConfig, [System.Text.Encoding]::UTF8)
+        [System.IO.File]::WriteAllText($ConfigFile, $defaultConfig, $Utf8NoBomEncoding)
     }
 }
 
@@ -153,7 +155,7 @@ function Acquire-Lock {
         pid = $PID
         createdAt = (Get-Date).ToString("o")
     } | ConvertTo-Json
-    [System.IO.File]::WriteAllText($LockFile, $lockObj, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($LockFile, $lockObj, $Utf8NoBomEncoding)
 }
 
 function Release-Lock {

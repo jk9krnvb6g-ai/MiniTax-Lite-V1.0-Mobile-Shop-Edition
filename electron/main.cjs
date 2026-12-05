@@ -275,7 +275,7 @@ function readSettingsFromDb(db, dirs) {
 
   const safeParse = (raw) => {
     try {
-      return raw ? JSON.parse(raw) : {};
+      return raw ? JSON.parse(maintenance.stripUtf8Bom(raw)) : {};
     } catch {
       return {};
     }
@@ -1333,7 +1333,7 @@ function reconcileSequencesOnDb(db) {
 async function restoreFullJsonStateToDb(db, dirs, jsonContent) {
   let parsed;
   try {
-    parsed = JSON.parse(jsonContent);
+    parsed = JSON.parse(maintenance.stripUtf8Bom(jsonContent));
   } catch {
     throw new Error('ไฟล์สำรองข้อมูลไม่สมบูรณ์: รูปแบบ JSON ไม่ถูกต้อง');
   }
@@ -1681,6 +1681,16 @@ async function runHeadlessSmokeTest() {
       throw new Error(`PRAGMA integrity_check failed: ${checkVal}`);
     }
 
+    const journalMode = String(db.pragma('journal_mode', { simple: true }) || '').toLowerCase();
+    if (journalMode !== 'wal') {
+      throw new Error(`Expected SQLite WAL mode, got: ${journalMode}`);
+    }
+
+    const parsedConfig = maintenance.readPortableConfig(dirs.root);
+    if (!parsedConfig || !parsedConfig.version) {
+      throw new Error('Failed to read portable config.json without BOM corruption');
+    }
+
     const requiredTables = [
       'app_metadata',
       'settings',
@@ -1727,7 +1737,7 @@ async function runHeadlessSmokeTest() {
     }
 
     console.log(
-      `[SMOKE_TEST_PASS] version=${maintenance.MINITAX_APP_VERSION} schema=v${currentSchemaVersion} root="${dirs.root}" db="${dirs.dbFile}" integrity=ok`
+      `[SMOKE_TEST_PASS] version=${maintenance.MINITAX_APP_VERSION} schema=v${currentSchemaVersion} journal=${journalMode} config=${parsedConfig.version} root="${dirs.root}" db="${dirs.dbFile}" integrity=ok`
     );
     db.close();
     dbInstance = null;

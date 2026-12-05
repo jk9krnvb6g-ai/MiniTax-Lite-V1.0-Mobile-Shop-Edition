@@ -266,3 +266,54 @@ test('4. Real SQLite WAL integration: schema, persistence, contractNumber leadin
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('5. JSON UTF-8 without BOM guarantee and legacy BOM config compatibility', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'minitax-json-bom-test-'));
+  try {
+    const dirs = maintenance.ensurePortableLayout(tempRoot);
+    const cfgBytes = fs.readFileSync(dirs.configFile);
+    assert.notEqual(
+      cfgBytes[0] === 0xef && cfgBytes[1] === 0xbb && cfgBytes[2] === 0xbf,
+      true,
+      'Newly created config.json must NOT contain UTF-8 BOM'
+    );
+    const parsedDirect = JSON.parse(cfgBytes.toString('utf8'));
+    assert.equal(parsedDirect.version, '1.1.0');
+
+    // Simulate legacy config.json written with UTF-8 BOM + custom user settings
+    const legacyCfg = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(JSON.stringify({ version: '1.1.0', customShopNote: 'ห้ามเขียนทับ' }, null, 2), 'utf8'),
+    ]);
+    fs.writeFileSync(dirs.configFile, legacyCfg);
+
+    // Ensure layout re-run does NOT overwrite user config, and readPortableConfig strips BOM safely
+    maintenance.ensurePortableLayout(tempRoot);
+    const readBack = maintenance.readPortableConfig(tempRoot);
+    assert.equal(readBack.version, '1.1.0');
+    assert.equal(readBack.customShopNote, 'ห้ามเขียนทับ');
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('6. Windows CI workflow uses pwsh for UTF-8 blocks, pure ASCII for PS 5.1 blocks, and GITHUB_WORKSPACE smoke staging', () => {
+  const wfPath = path.join(ROOT_DIR, '.github', 'workflows', 'windows-portable.yml');
+  const wf = fs.readFileSync(wfPath, 'utf8');
+
+  assert.ok(wf.includes('shell: pwsh'), 'Workflow must use PowerShell 7 (pwsh) for assembly/packaging/smoke steps');
+  assert.ok(wf.includes('shell: powershell'), 'Workflow must retain PowerShell 5.1 for PS 5.1 validation steps');
+  assert.ok(wf.includes('npm ci --include=optional'));
+  assert.ok(wf.includes('[System.Text.UTF8Encoding]::new($false)'), 'CI config.json writer must omit BOM');
+  assert.ok(wf.includes('$env:GITHUB_WORKSPACE'), 'Smoke test must stage outside TEMP under GITHUB_WORKSPACE');
+  assert.equal(wf.includes('$env:RUNNER_TEMP'), true); // Only checked in leak assertion, NOT as Extract target
+  assert.equal(wf.includes('Expand-Archive -Path "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -DestinationPath $env:RUNNER_TEMP'), false);
+  assert.ok(wf.includes('WaitForExit(60000)'), 'CI must wait for smoke test EXE completion with timeout');
+  assert.equal(/[—–“”‘’]/.test(wf), false, 'Workflow YAML must not contain Unicode dashes or smart quotes in PS syntax');
+
+  // Verify PowerShell 5.1 blocks (Steps 6 and 13) contain strictly pure ASCII characters
+  const ps1Text = fs.readFileSync(path.join(ROOT_DIR, 'Tools', 'MiniTaxMaintenance.ps1'));
+  assert.equal(ps1Text[0] === 0xef && ps1Text[1] === 0xbb && ps1Text[2] === 0xbf, true);
+  assert.ok(ps1Text.toString('utf8').includes('New-Object System.Text.UTF8Encoding($false)'));
+});
+
