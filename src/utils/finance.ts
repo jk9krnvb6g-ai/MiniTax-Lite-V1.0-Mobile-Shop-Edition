@@ -413,87 +413,149 @@ export interface DocumentValidationInput {
   adjustmentReason?: string;
 }
 
+export interface ValidationFieldIssue {
+  fieldId: string;
+  fieldLabelTh: string;
+  message: string;
+}
+
 /**
  * Smart conditional validation per Thai Revenue Code Sections 86/4, 86/6, 86/9, 86/10.
+ * Returns both human-readable errors and structured DOM field metadata so the UI can focus and scroll to the exact field.
  */
 export function validateDocumentForIssuance(input: DocumentValidationInput): {
   valid: boolean;
   errors: string[];
+  fieldIssues: ValidationFieldIssue[];
 } {
-  const errors: string[] = [];
+  const fieldIssues: ValidationFieldIssue[] = [];
+  const pushIssue = (fieldId: string, fieldLabelTh: string, message: string) => {
+    fieldIssues.push({ fieldId, fieldLabelTh, message });
+  };
   const { documentType, settings } = input;
 
   const isVatDoc = ['TAX', 'STAX', 'TR', 'CN', 'DN'].includes(documentType);
 
   if (isVatDoc && !settings.isVatRegistered) {
-    errors.push(
+    pushIssue(
+      'doc-type-select',
+      'ประเภทเอกสาร',
       'กิจการยังไม่ได้ยืนยันการจดทะเบียนภาษีมูลค่าเพิ่ม (VAT) จึงไม่สามารถออกใบกำกับภาษี ใบลดหนี้ หรือใบเพิ่มหนี้ได้ (สามารถออกใบเสร็จรับเงิน REC ได้เท่านั้น)'
     );
   }
 
   if (documentType === 'STAX' && !settings.canIssueAbbreviatedTaxInvoice) {
-    errors.push(
+    pushIssue(
+      'doc-type-select',
+      'ประเภทเอกสาร',
       'กิจการไม่ได้เปิดสิทธิ์การออกใบกำกับภาษีอย่างย่อ (STAX) กรุณาตรวจสอบสิทธิ์ตามมาตรา 86/6 ในเมนูตั้งค่า'
     );
   }
 
-  if (!input.items || input.items.length === 0) {
-    errors.push('กรุณาระบุรายการสินค้าหรือบริการอย่างน้อย 1 รายการ');
-  } else {
-    input.items.forEach((item, index) => {
-      if (!item.description || !item.description.trim()) {
-        errors.push(`รายการที่ ${index + 1}: กรุณาระบุชื่อสินค้าหรือบริการ`);
-      }
-      if (!Number.isFinite(item.quantity) || item.quantity <= 0) {
-        errors.push(`รายการที่ ${index + 1}: จำนวนต้องมากกว่า 0`);
-      }
-      if (!Number.isFinite(item.unitPriceSatang) || item.unitPriceSatang < 0) {
-        errors.push(`รายการที่ ${index + 1}: ราคาต่อหน่วยต้องไม่ติดลบ`);
-      }
-      if (item.discountSatang < 0 || item.discountSatang > item.quantity * item.unitPriceSatang) {
-        errors.push(`รายการที่ ${index + 1}: ส่วนลดต้องไม่ติดลบและไม่เกินยอดรวมของรายการ`);
-      }
-    });
+  // Full Tax Invoice (TAX, TR) or CN/DN requires buyer name, address, and 13-digit Tax ID per Section 86/4
+  // Validate buyer & reference fields in top-to-bottom form order so focus jumps to the highest incomplete control first
+  if (documentType === 'CN' || documentType === 'DN') {
+    if (!input.referenceDocumentNumber || !input.referenceDocumentNumber.trim()) {
+      pushIssue(
+        'reference-doc-number-input',
+        'อ้างอิงเลขที่เอกสารเดิม',
+        'ใบลดหนี้ (CN) และใบเพิ่มหนี้ (DN) ต้องอ้างอิงเลขที่ใบกำกับภาษีเดิม'
+      );
+    }
+    if (!input.adjustmentReason || !input.adjustmentReason.trim()) {
+      pushIssue(
+        'adjustment-reason-input',
+        documentType === 'CN' ? 'สาเหตุการออกใบลดหนี้' : 'สาเหตุการออกใบเพิ่มหนี้',
+        'กรุณาระบุสาเหตุการออกใบลดหนี้หรือใบเพิ่มหนี้ตามที่กฎหมายกำหนด'
+      );
+    }
   }
 
-  // Full Tax Invoice (TAX, TR) or CN/DN requires buyer name, address, and 13-digit Tax ID per Section 86/4
   if (['TAX', 'TR', 'CN', 'DN'].includes(documentType)) {
     if (!input.buyerName || !input.buyerName.trim()) {
-      errors.push('ใบกำกับภาษีเต็มรูปแบบ / ใบลดหนี้ / ใบเพิ่มหนี้ ต้องระบุชื่อผู้ซื้อสินค้าหรือผู้รับบริการ');
+      pushIssue(
+        'customer-name-input',
+        'ชื่อลูกค้า / บริษัท',
+        'ใบกำกับภาษีเต็มรูปแบบ / ใบลดหนี้ / ใบเพิ่มหนี้ ต้องระบุชื่อผู้ซื้อสินค้าหรือผู้รับบริการ'
+      );
     }
     if (!input.buyerAddress || !input.buyerAddress.trim()) {
-      errors.push('ใบกำกับภาษีเต็มรูปแบบ / ใบลดหนี้ / ใบเพิ่มหนี้ ต้องระบุที่อยู่ของผู้ซื้อสินค้าหรือผู้รับบริการ');
+      pushIssue(
+        'customer-address-input',
+        'ที่อยู่ลูกค้า',
+        'ใบกำกับภาษีเต็มรูปแบบ / ใบลดหนี้ / ใบเพิ่มหนี้ ต้องระบุที่อยู่ของผู้ซื้อสินค้าหรือผู้รับบริการ'
+      );
     }
     if (!isValidThaiTaxIdFormat(input.buyerTaxId)) {
-      errors.push(
+      pushIssue(
+        'customer-taxid-input',
+        'เลขประจำตัวผู้เสียภาษี (13 หลัก)',
         'ใบกำกับภาษีเต็มรูปแบบ / ใบลดหนี้ / ใบเพิ่มหนี้ ต้องระบุเลขประจำตัวผู้เสียภาษีอากรของผู้ซื้อให้ครบ 13 หลัก'
       );
     }
   }
 
-  // Credit Note / Debit Note requires original tax invoice reference and legally relevant reason
-  if (documentType === 'CN' || documentType === 'DN') {
-    if (!input.referenceDocumentNumber || !input.referenceDocumentNumber.trim()) {
-      errors.push('ใบลดหนี้ (CN) และใบเพิ่มหนี้ (DN) ต้องอ้างอิงเลขที่ใบกำกับภาษีเดิม');
-    }
-    if (!input.adjustmentReason || !input.adjustmentReason.trim()) {
-      errors.push('กรุณาระบุสาเหตุการออกใบลดหนี้หรือใบเพิ่มหนี้ตามที่กฎหมายกำหนด');
-    }
+  if (!input.items || input.items.length === 0) {
+    pushIssue(
+      'add-item-btn',
+      'รายการสินค้า / บริการ',
+      'กรุณาระบุรายการสินค้าหรือบริการอย่างน้อย 1 รายการ'
+    );
+  } else {
+    input.items.forEach((item, index) => {
+      if (!item.description || !item.description.trim()) {
+        pushIssue(
+          `item-desc-${index}`,
+          `ชื่อสินค้า / บริการ (รายการที่ ${index + 1})`,
+          `รายการที่ ${index + 1}: กรุณาระบุชื่อสินค้าหรือบริการ`
+        );
+      }
+      if (!Number.isFinite(item.quantity) || item.quantity <= 0) {
+        pushIssue(
+          `item-qty-${index}`,
+          `จำนวน (รายการที่ ${index + 1})`,
+          `รายการที่ ${index + 1}: จำนวนต้องมากกว่า 0`
+        );
+      }
+      if (!Number.isFinite(item.unitPriceSatang) || item.unitPriceSatang < 0) {
+        pushIssue(
+          `item-price-${index}`,
+          `ราคาต่อหน่วย (รายการที่ ${index + 1})`,
+          `รายการที่ ${index + 1}: ราคาต่อหน่วยต้องไม่ติดลบ`
+        );
+      }
+      if (item.discountSatang < 0 || item.discountSatang > item.quantity * item.unitPriceSatang) {
+        pushIssue(
+          `item-price-${index}`,
+          `ราคาต่อหน่วย / ส่วนลด (รายการที่ ${index + 1})`,
+          `รายการที่ ${index + 1}: ส่วนลดต้องไม่ติดลบและไม่เกินยอดรวมของรายการ`
+        );
+      }
+    });
   }
 
   // Receipt (REC or TR) must represent actual payment
   if (documentType === 'REC' || documentType === 'TR') {
     if (input.paymentMethod === 'ยังไม่ระบุ' || input.paymentMethod === 'ขายเชื่อ') {
-      errors.push('ใบเสร็จรับเงินต้องระบุช่องทางการรับชำระเงินจริง (ไม่สามารถเลือก "ยังไม่ระบุ" หรือ "ขายเชื่อ" ได้)');
+      pushIssue(
+        'payment-method-section',
+        'วิธีชำระเงิน',
+        'ใบเสร็จรับเงินต้องระบุช่องทางการรับชำระเงินจริง (ไม่สามารถเลือก "ยังไม่ระบุ" หรือ "ขายเชื่อ" ได้)'
+      );
     }
     if (input.paidAmountSatang <= 0 && input.grandTotalSatang > 0) {
-      errors.push('ใบเสร็จรับเงินต้องมียอดรับชำระเงินจริงมากกว่า 0.00 บาท');
+      pushIssue(
+        'payment-method-section',
+        'ยอดรับชำระเงิน',
+        'ใบเสร็จรับเงินต้องมียอดรับชำระเงินจริงมากกว่า 0.00 บาท'
+      );
     }
   }
 
   return {
-    valid: errors.length === 0,
-    errors,
+    valid: fieldIssues.length === 0,
+    errors: fieldIssues.map((f) => f.message),
+    fieldIssues,
   };
 }
 

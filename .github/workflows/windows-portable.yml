@@ -1,0 +1,269 @@
+name: Build Windows x64 Portable Release (SAM-DEV V1.3)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 2. Setup Node.js 22 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: 3. Install dependencies cleanly (npm ci)
+        run: npm ci
+
+      - name: 4. Run TypeScript check (npm run lint)
+        run: npm run lint
+
+      - name: 5. Run unit test suite (npm test)
+        run: npm test
+
+      - name: 6. Validate PowerShell 5.1 syntax & UTF-8 BOM + ASCII .bat files
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Get-ChildItem -Path "Tools" -Filter "*.ps1" | ForEach-Object {
+            $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) {
+              throw "Missing UTF-8 BOM on PowerShell script: $($_.FullName)"
+            }
+            $tokens = $null
+            $parseErrors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors -and $parseErrors.Count -gt 0) {
+              $msg = ($parseErrors | ForEach-Object { "Line $($_.Extent.StartLineNumber): $($_.Message)" }) -join "`n"
+              throw "PowerShell 5.1 syntax errors in $($_.FullName):`n$msg"
+            }
+            Write-Host "OK PowerShell 5.1 BOM + Syntax: $($_.Name)"
+          }
+          Get-ChildItem -Path "Tools" -Filter "*.bat" | ForEach-Object {
+            $raw = [System.IO.File]::ReadAllBytes($_.FullName)
+            if ($raw | Where-Object { $_ -gt 127 }) {
+              throw "Non-ASCII byte found in batch wrapper: $($_.FullName)"
+            }
+            Write-Host "OK ASCII Batch wrapper: $($_.Name)"
+          }
+
+      - name: 7. Build Vite production frontend (dist/)
+        run: npm run build
+
+      - name: 8. Rebuild / verify Electron native dependencies (better-sqlite3)
+        run: npm run electron:rebuild
+
+      - name: 9. Build Windows Portable Executable (dist-electron/MiniTax.exe)
+        run: npm run dist:win
+
+      - name: 10. Verify MiniTax.exe exists & valid Windows PE header
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "dist-electron/MiniTax.exe"
+          if (-not (Test-Path -LiteralPath $exe)) {
+            throw "Build failed: dist-electron/MiniTax.exe was not generated."
+          }
+          $item = Get-Item -LiteralPath $exe
+          if ($item.Length -lt 10485760) {
+            throw "Build failed: dist-electron/MiniTax.exe is unexpectedly small ($($item.Length) bytes)."
+          }
+          $fs = [System.IO.File]::OpenRead($item.FullName)
+          try {
+            $b0 = $fs.ReadByte()
+            $b1 = $fs.ReadByte()
+            if ($b0 -ne 0x4D -or $b1 -ne 0x5A) {
+              throw "Build failed: dist-electron/MiniTax.exe does not start with valid Windows PE MZ header."
+            }
+          } finally {
+            $fs.Dispose()
+          }
+          Write-Host ("Verified MiniTax.exe size: {0:N1} MB (PE MZ header OK)" -f ($item.Length / 1MB))
+
+      - name: 11. Assemble MiniTax Portable Directory (release/MiniTax)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path "release") { Remove-Item -Recurse -Force "release" }
+          $root = "release/MiniTax"
+          $dirs = @(
+            "$root/Data",
+            "$root/Documents",
+            "$root/Attachments",
+            "$root/Backup",
+            "$root/Reports",
+            "$root/Assets",
+            "$root/System",
+            "$root/System/Recovery",
+            "$root/System/Logs",
+            "$root/Tools",
+            "$root/docs"
+          )
+          foreach ($d in $dirs) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+
+          Copy-Item -Path "dist-electron/MiniTax.exe" -Destination "$root/MiniTax.exe" -Force
+          Copy-Item -Path "electron/updater.cjs" -Destination "$root/System/updater.cjs" -Force
+          Copy-Item -Path "electron/maintenanceEngine.cjs" -Destination "$root/System/maintenanceEngine.cjs" -Force
+          Copy-Item -Path "electron/schema.sql" -Destination "$root/System/schema.sql" -Force
+          Copy-Item -Path "Tools/*" -Destination "$root/Tools/" -Recurse -Force
+          Copy-Item -Path "docs/*" -Destination "$root/docs/" -Recurse -Force
+          Copy-Item -Path "README.md" -Destination "$root/README.md" -Force
+          Copy-Item -Path "CHANGELOG.md" -Destination "$root/CHANGELOG.md" -Force
+
+          $cfg = @{
+            appName = "MiniTax Lite"
+            version = "1.1.0"
+            schemaVersion = 2
+            edition = "Simple Mobile Shop Edition — SAM-DEV V1.3 Desktop"
+            databasePath = "Data/minitax.db"
+            backupPath = "Backup"
+            documentsPath = "Documents"
+            attachmentsPath = "Attachments"
+            reportsPath = "Reports"
+            assetsPath = "Assets"
+            systemPath = "System"
+            toolsPath = "Tools"
+            defaultPrintLayout = "A4_PORTRAIT_ORIGINAL_AND_COPY"
+            trustedUpdateRepo = "jk9krnvb6g-ai/MiniTax-Lite-V1.0-Mobile-Shop-Edition"
+            autoBackupOnStart = $true
+            autoBackupOnClose = $true
+            retentionPolicy = @{
+              daily = 14
+              weekly = 8
+              monthly = 12
+              yearly = 5
+            }
+          } | ConvertTo-Json -Depth 4
+          [System.IO.File]::WriteAllText("$root/config.json", $cfg, [System.Text.Encoding]::UTF8)
+
+      - name: 12. Package Portable ZIP (MiniTax_Lite_V1.1_Windows_x64_Portable.zip)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $portableZip = "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip"
+          Compress-Archive -Path "release/MiniTax" -DestinationPath $portableZip -Force
+          if (-not (Test-Path -LiteralPath $portableZip)) {
+            throw "Failed to create $portableZip"
+          }
+
+      - name: 13. Verify Extracted Portable ZIP, PS 5.1 Encoding, Install_MiniTax.bat & Check_MiniTax.bat
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $verifyBase = Join-Path $env:RUNNER_TEMP ("minitax_portable_verify_" + [Guid]::NewGuid().ToString("N"))
+          Expand-Archive -Path "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -DestinationPath $verifyBase -Force
+          $portableDir = Join-Path $verifyBase "MiniTax"
+          if (-not (Test-Path -LiteralPath (Join-Path $portableDir "MiniTax.exe"))) {
+            throw "MiniTax.exe missing inside extracted Portable ZIP!"
+          }
+          $psScript = Join-Path $portableDir "Tools\MiniTaxMaintenance.ps1"
+          $psBytes = [System.IO.File]::ReadAllBytes($psScript)
+          if ($psBytes[0] -ne 0xEF -or $psBytes[1] -ne 0xBB -or $psBytes[2] -ne 0xBF) {
+            throw "Extracted MiniTaxMaintenance.ps1 lost UTF-8 BOM!"
+          }
+          $tokens = $null
+          $errs = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($psScript, [ref]$tokens, [ref]$errs)
+          if ($errs -and $errs.Count -gt 0) {
+            throw "Extracted MiniTaxMaintenance.ps1 failed PS 5.1 parser!"
+          }
+
+          cmd /c "`"$portableDir\Tools\Install_MiniTax.bat`" ci"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Install_MiniTax.bat exited with code $LASTEXITCODE"
+          }
+
+          cmd /c "`"$portableDir\Tools\Check_MiniTax.bat`" ci"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Check_MiniTax.bat exited with code $LASTEXITCODE"
+          }
+
+          Write-Host "14. Running headless Windows startup + SQLite WAL smoke test (--smoke-test)..."
+          $env:PORTABLE_EXECUTABLE_DIR = $portableDir
+          $smokeExe = Join-Path $portableDir "MiniTax.exe"
+          $smokeOut1 = & $smokeExe --smoke-test 2>&1
+          $code1 = $LASTEXITCODE
+          $smokeOut1 | ForEach-Object { Write-Host $_ }
+          if ($code1 -ne 0) {
+            throw "First MiniTax.exe --smoke-test exited with code $code1"
+          }
+          $dbPath = Join-Path $portableDir "Data\minitax.db"
+          if (-not (Test-Path -LiteralPath $dbPath) -or (Get-Item -LiteralPath $dbPath).Length -lt 4096) {
+            throw "SQLite database Data\minitax.db was not created properly during smoke test!"
+          }
+          if (Test-Path -LiteralPath (Join-Path $env:TEMP "Data\minitax.db")) {
+            throw "CRITICAL: Database was mistakenly created inside TEMP folder!"
+          }
+
+          Write-Host "Running second startup smoke test to verify restart & persistence..."
+          $smokeOut2 = & $smokeExe --smoke-test 2>&1
+          $code2 = $LASTEXITCODE
+          $smokeOut2 | ForEach-Object { Write-Host $_ }
+          if ($code2 -ne 0) {
+            throw "Second MiniTax.exe --smoke-test failed with code $code2"
+          }
+
+          Remove-Item -LiteralPath $verifyBase -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: 15. Generate SHA256SUMS.txt & Release Notes
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $portableZip = "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip"
+          $exeFile = "dist-electron/MiniTax.exe"
+          $sums = @(
+            ("{0}  MiniTax.exe" -f (Get-FileHash $exeFile -Algorithm SHA256).Hash.ToLowerInvariant()),
+            ("{0}  MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -f (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLowerInvariant())
+          )
+          [System.IO.File]::WriteAllLines("release/SHA256SUMS.txt", $sums, [System.Text.Encoding]::UTF8)
+
+          $notes = @(
+            "# MiniTax Lite V1.1.0 — Windows x64 Portable Release (SAM-DEV V1.3)",
+            "",
+            "## วิธีติดตั้งใช้งานบน Windows 10 / 11 (64-bit)",
+            "1. ดาวน์โหลดไฟล์ `MiniTax_Lite_V1.1_Windows_x64_Portable.zip` (ไม่ใช่ Source Code ZIP)",
+            "2. แตกไฟล์ไว้ใน `D:\MiniTax` (หลีกเลี่ยง C:\Program Files)",
+            "3. รัน `Tools\Install_MiniTax.bat` เพื่อตรวจสอบความพร้อม (ไม่ลบข้อมูลเดิม)",
+            "4. ดับเบิลคลิก `MiniTax.exe` เพื่อเปิดใช้งานแบบออฟไลน์ 100%",
+            "",
+            "## สถานะแพ็กเกจอัปเดตออฟไลน์",
+            "- Update Package ZIP ยังไม่ได้สร้างเป็นรุ่นลงนามจริง (Blocked จนกว่าจะตั้งค่า Ed25519 Release Signing Key)",
+            "",
+            "## ตรวจสอบความถูกต้องไฟล์ (SHA-256)",
+            '```',
+            $sums[0],
+            $sums[1],
+            '```'
+          ) -join "`r`n"
+          [System.IO.File]::WriteAllText("release/RELEASE_NOTES_V1.1_TH.md", $notes, [System.Text.Encoding]::UTF8)
+
+      - name: 16. Upload Windows Portable Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiniTax_Lite_V1.1_Windows_x64_Artifacts
+          path: |
+            dist-electron/MiniTax.exe
+            release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip
+            release/SHA256SUMS.txt
+            release/RELEASE_NOTES_V1.1_TH.md
+
+      - name: 17. Publish GitHub Release on authorized version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release/RELEASE_NOTES_V1.1_TH.md
+          files: |
+            dist-electron/MiniTax.exe
+            release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip
+            release/SHA256SUMS.txt

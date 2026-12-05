@@ -32,6 +32,50 @@ export type NumberingMode = 'ANNUAL' | 'MONTHLY' | 'CONTINUOUS';
 
 export type DeductibilityStatus = 'DEDUCTIBLE' | 'NON_DEDUCTIBLE' | 'PARTIAL';
 
+export type PrintLayoutMode =
+  | 'A4_PORTRAIT_ORIGINAL_AND_COPY'
+  | 'A4_PORTRAIT_TOP'
+  | 'A4_PORTRAIT_BOTTOM'
+  | 'A4_PORTRAIT'
+  | 'A4_PORTRAIT_TWO_DOCS_PER_SHEET'
+  | 'A5_LANDSCAPE'
+  | 'A4_LANDSCAPE_LEFT'
+  | 'A4_LANDSCAPE_RIGHT'
+  | 'A4_LANDSCAPE_ORIGINAL_AND_COPY'
+  | 'A5_PORTRAIT';
+
+export type HealthStatusLevel = 'HEALTHY' | 'NEEDS_CHECK' | 'UNAVAILABLE';
+
+export interface HealthCheckItem {
+  id: string;
+  labelTh: string;
+  status: HealthStatusLevel;
+  detailTh: string;
+}
+
+export interface SystemHealthReport {
+  overallStatus: HealthStatusLevel;
+  overallLabelTh: 'ระบบทำงานปกติ' | 'มีรายการที่ต้องตรวจสอบ' | 'ไม่สามารถใช้งานได้';
+  checkedAt: string;
+  applicationVersion: string;
+  schemaVersion: number;
+  databaseLocation: string;
+  availableDiskSpaceBytes: number | null;
+  latestBackupAt: string | null;
+  pendingRecovery: boolean;
+  items: HealthCheckItem[];
+}
+
+export interface RollbackCandidate {
+  id: string;
+  version: string;
+  backupDate: string;
+  schemaVersion: number;
+  backupPath: string;
+  compatibleWithCurrentDb: boolean;
+  compatibilityMessageTh: string;
+}
+
 export interface ShopSettings {
   shopName: string;
   legalName: string;
@@ -71,14 +115,16 @@ export interface ShopSettings {
   retentionWeeklyWeeks: number;
   retentionMonthlyMonths: number;
   encryptBackups: boolean;
-  paperSize: 'A4';
+  paperSize: 'A4' | 'A5';
   orientation: 'PORTRAIT' | 'LANDSCAPE';
+  printLayout: PrintLayoutMode;
   defaultCopies: number;
   printerName: string;
   showLogoOnDocument: boolean;
   showSignatureBlocks: boolean;
   showImeiOnDocument: boolean;
   templateFooterNote: string;
+  trustedUpdateRepo: string;
   theme: 'light' | 'dark';
   firstTimeSetupCompleted: boolean;
 }
@@ -208,6 +254,7 @@ export interface FinancialDocument {
   vatRate: number;
   sellerSnapshot: SellerSnapshot;
   buyerSnapshot: BuyerSnapshot;
+  contractNumber?: string | null; // Optional contract number, preserves leading zeros, nullable TEXT in SQLite
   items: CalculatedDocumentItem[];
   subtotalSatang: number;
   itemDiscountTotalSatang: number;
@@ -371,6 +418,7 @@ export interface UpdateHistoryItem {
   id: string;
   fromVersion: string;
   toVersion: string;
+  sourceType?: 'GITHUB_RELEASE' | 'LOCAL_ZIP';
   packageName: string;
   executedAt: string;
   status: 'COMMITTED' | 'ROLLED_BACK' | 'FAILED_VALIDATION';
@@ -380,6 +428,8 @@ export interface UpdateHistoryItem {
 
 export interface IMiniTaxRepository {
   getEnvironmentMode(): 'DEVELOPMENT_BROWSER' | 'PRODUCTION_ELECTRON';
+  getApplicationVersion(): string;
+  getSchemaVersion(): number;
   getSettings(): ShopSettings;
   saveSettings(settings: Partial<ShopSettings>): ShopSettings;
   getCustomers(): Customer[];
@@ -398,11 +448,14 @@ export interface IMiniTaxRepository {
   switchProfile(profileId: string): DatabaseProfileInfo;
   createProfile(name: string, shopName: string): DatabaseProfileInfo;
   runIntegrityCheck(): { ok: boolean; messageTh: string; checkedAt: string };
+  getHealthReport(diskSpaceBytes?: number | null): SystemHealthReport;
   getBackupHistory(): BackupHistoryItem[];
   createBackup(triggerType: BackupHistoryItem['triggerType'], protect?: boolean): BackupHistoryItem;
   toggleBackupProtection(backupId: string): BackupHistoryItem[];
   getUpdateHistory(): UpdateHistoryItem[];
   recordUpdateAttempt(item: Omit<UpdateHistoryItem, 'id' | 'executedAt'>): UpdateHistoryItem;
+  getRollbackCandidates(): RollbackCandidate[];
   exportFullJsonState(): string;
   importFullJsonState(jsonContent: string, targetProfileMode: 'CURRENT' | 'NEW_PROFILE', newProfileName?: string): DatabaseProfileInfo;
+  clearAllData(): void;
 }

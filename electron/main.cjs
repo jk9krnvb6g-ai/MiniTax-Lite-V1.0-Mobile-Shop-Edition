@@ -1,97 +1,2028 @@
 /**
- * MiniTax Lite V1.0 — Mobile Shop Edition
- * Production Windows Desktop Electron Main Process & Preload Bridge
+ * MiniTax Lite V1.1 — Simple Mobile Shop Edition (SAM-DEV V1.3 Desktop Adaptation)
+ * Production Windows Desktop Main Process (Electron + Native SQLite WAL + Safe Migration + PDF Archiver)
  *
- * Canonical Portable Directory Resolution:
- * Resolves process.env.PORTABLE_EXECUTABLE_DIR (set by electron-builder portable target)
- * so UserData/Profiles/Default/Data/minitax.db is NEVER stored inside %TEMP% extraction directories.
+ * Canonical Portable Directory Structure:
+ * MiniTax/
+ * ├── MiniTax.exe
+ * ├── config.json
+ * ├── Data/
+ * │   └── minitax.db
+ * ├── Documents/
+ * ├── Attachments/
+ * ├── Backup/
+ * ├── Reports/
+ * ├── Assets/
+ * ├── System/
+ * │   ├── schema.sql
+ * │   ├── maintenanceEngine.cjs
+ * │   ├── updater.cjs
+ * │   ├── Recovery/
+ * │   └── Logs/
+ * └── Tools/
  */
 
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const https = require('https');
+const maintenance = require('./maintenanceEngine.cjs');
 
-function resolvePortableRootDir() {
-  if (process.env.PORTABLE_EXECUTABLE_DIR) {
-    return path.resolve(process.env.PORTABLE_EXECUTABLE_DIR, '..');
-  }
-  return path.resolve(path.dirname(process.execPath), '..');
-}
-
-function ensureCanonicalDirectories(rootDir) {
-  const dirs = [
-    path.join(rootDir, 'UserData', 'Profiles', 'Default', 'Data'),
-    path.join(rootDir, 'UserData', 'Profiles', 'Default', 'Documents'),
-    path.join(rootDir, 'UserData', 'Profiles', 'Default', 'PurchaseAttachments'),
-    path.join(rootDir, 'UserData', 'Profiles', 'Default', 'Assets'),
-    path.join(rootDir, 'UserData', 'Profiles', 'Default', 'Templates'),
-    path.join(rootDir, 'UserData', 'Profiles', 'Default', 'Reports'),
-    path.join(rootDir, 'Backup'),
-    path.join(rootDir, 'Recovery'),
-    path.join(rootDir, 'Logs'),
-  ];
-  for (const d of dirs) {
-    fs.mkdirSync(d, { recursive: true });
+// Handle CLI updater invocation before GUI initialization (avoids external node.exe requirement)
+if (Array.isArray(process.argv) && process.argv.includes('--updater-mode')) {
+  const idx = process.argv.indexOf('--updater-mode');
+  const updater = require('./updater.cjs');
+  const exitCode = updater.runUpdaterCli(process.argv.slice(idx + 1));
+  if (app && typeof app.exit === 'function') {
+    app.exit(exitCode);
+  } else {
+    process.exit(exitCode);
   }
 }
 
-let mainWindow = null;
+const PRINT_LAYOUT_MAP = {
+  A4_PORTRAIT_ORIGINAL_AND_COPY: { pageSize: 'A4', orientation: 'PORTRAIT' },
+  A4_PORTRAIT_TOP: { pageSize: 'A4', orientation: 'PORTRAIT' },
+  A4_PORTRAIT_BOTTOM: { pageSize: 'A4', orientation: 'PORTRAIT' },
+  A4_PORTRAIT: { pageSize: 'A4', orientation: 'PORTRAIT' },
+  A4_PORTRAIT_TWO_DOCS_PER_SHEET: { pageSize: 'A4', orientation: 'PORTRAIT' },
+  A5_LANDSCAPE: { pageSize: 'A5', orientation: 'LANDSCAPE' },
+  A5_PORTRAIT: { pageSize: 'A5', orientation: 'PORTRAIT' },
+  A4_LANDSCAPE_LEFT: { pageSize: 'A4', orientation: 'LANDSCAPE' },
+  A4_LANDSCAPE_RIGHT: { pageSize: 'A4', orientation: 'LANDSCAPE' },
+  A4_LANDSCAPE_ORIGINAL_AND_COPY: { pageSize: 'A4', orientation: 'LANDSCAPE' }
+};
 
-function createMainWindow() {
-  const rootDir = resolvePortableRootDir();
-  ensureCanonicalDirectories(rootDir);
+function createDefaultSettings(dirs) {
+  return {
+    shopName: 'ร้านค้าของคุณ',
+    legalName: '',
+    address: '',
+    taxId: '',
+    branchType: 'HEAD_OFFICE',
+    branchCode: '00000',
+    phone: '',
+    email: '',
+    isVatRegistered: true,
+    vatEffectiveDate: '2026-01-01',
+    defaultVatRate: 7,
+    defaultPricingMode: 'INCLUSIVE',
+    canIssueAbbreviatedTaxInvoice: true,
+    numberingMode: 'ANNUAL',
+    digitLength: 6,
+    numberingScope: '',
+    prefixes: {
+      TAX: 'TAX',
+      STAX: 'STAX',
+      REC: 'REC',
+      TR: 'TR',
+      CN: 'CN',
+      DN: 'DN'
+    },
+    dataDirectory: dirs ? dirs.data : 'MiniTax/Data',
+    backupDirectory: dirs ? dirs.backup : 'MiniTax/Backup',
+    backupDestinationType: 'EXTERNAL_HDD',
+    autoBackupEnabled: true,
+    autoBackupFrequency: 'DAILY',
+    autoBackupTime: '18:00',
+    backupOnExit: true,
+    retentionDailyDays: 14,
+    retentionWeeklyWeeks: 8,
+    retentionMonthlyMonths: 12,
+    encryptBackups: false,
+    paperSize: 'A4',
+    orientation: 'PORTRAIT',
+    printLayout: 'A4_PORTRAIT_ORIGINAL_AND_COPY',
+    defaultCopies: 2,
+    printerName: 'เครื่องพิมพ์เลเซอร์ A4 มาตรฐาน',
+    showLogoOnDocument: true,
+    showSignatureBlocks: true,
+    showImeiOnDocument: true,
+    templateFooterNote:
+      'เอกสารนี้จัดทำโดยระบบ MiniTax Lite V1.1 — กรุณาตรวจสอบสินค้าและหมายเลขเครื่อง (IMEI / Serial) ก่อนออกจากร้าน',
+    trustedUpdateRepo: 'jk9krnvb6g-ai/MiniTax-Lite-V1.0-Mobile-Shop-Edition',
+    theme: 'light',
+    firstTimeSetupCompleted: false
+  };
+}
 
-  mainWindow = new BrowserWindow({
+function isTempOrAsarPath(targetPath) {
+  if (!targetPath) return true;
+  const resolved = path.resolve(String(targetPath)).toLowerCase();
+  const tmpResolved = path.resolve(os.tmpdir()).toLowerCase();
+  if (resolved.includes('.asar')) return true;
+  if (resolved === tmpResolved || resolved.startsWith(tmpResolved + path.sep)) return true;
+  if (resolved.includes('\\appdata\\local\\temp\\') || resolved.includes('/appdata/local/temp/')) {
+    return true;
+  }
+  return false;
+}
+
+function resolvePortableRoot() {
+  const portableEnv = process.env.PORTABLE_EXECUTABLE_DIR;
+  if (portableEnv && !isTempOrAsarPath(portableEnv)) {
+    return path.resolve(portableEnv);
+  }
+  if (app && app.isPackaged) {
+    const execDir = path.dirname(process.execPath);
+    if (!isTempOrAsarPath(execDir)) {
+      return execDir;
+    }
+    try {
+      return path.join(app.getPath('documents'), 'MiniTax');
+    } catch {
+      return path.join(os.homedir(), 'MiniTax');
+    }
+  }
+  return path.resolve(__dirname, '..', 'MiniTax_Portable_Data');
+}
+
+function ensurePortableDirectories() {
+  const dirs = maintenance.ensurePortableLayout(resolvePortableRoot());
+
+  // Sync essential maintenance/schema files into portable System/ directory for offline tools
+  const supportFiles = ['schema.sql', 'maintenanceEngine.cjs', 'updater.cjs'];
+  for (const filename of supportFiles) {
+    const dest = path.join(dirs.system, filename);
+    if (fs.existsSync(dest)) continue;
+    const candidates = [
+      path.join(__dirname, filename),
+      process.resourcesPath ? path.join(process.resourcesPath, 'System', filename) : null
+    ].filter(Boolean);
+    for (const src of candidates) {
+      try {
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, dest);
+          break;
+        }
+      } catch {
+        // Non-fatal; will use bundled __dirname fallback
+      }
+    }
+  }
+
+  return dirs;
+}
+
+let dbInstance = null;
+let dbInitError = null;
+let currentSchemaVersion = maintenance.MINITAX_SCHEMA_VERSION;
+
+function loadBetterSqlite3() {
+  try {
+    return require('better-sqlite3');
+  } catch (primaryErr) {
+    // Attempt explicit lookup inside app.asar.unpacked when packaged with ASAR
+    if (process.resourcesPath) {
+      const unpackedModule = path.join(
+        process.resourcesPath,
+        'app.asar.unpacked',
+        'node_modules',
+        'better-sqlite3'
+      );
+      if (fs.existsSync(unpackedModule)) {
+        return require(unpackedModule);
+      }
+    }
+    throw primaryErr;
+  }
+}
+
+function resolveSchemaSqlPath(dirs) {
+  const candidates = [
+    path.join(__dirname, 'schema.sql'),
+    process.resourcesPath ? path.join(process.resourcesPath, 'System', 'schema.sql') : null,
+    dirs ? path.join(dirs.system, 'schema.sql') : null
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function initSqliteDatabase(dirs, options = {}) {
+  dbInitError = null;
+  let candidateDb = null;
+  try {
+    const Database = loadBetterSqlite3();
+    candidateDb = new Database(dirs.dbFile);
+    candidateDb.pragma('journal_mode = WAL');
+    candidateDb.pragma('foreign_keys = ON');
+    candidateDb.pragma('synchronous = NORMAL');
+    candidateDb.pragma('busy_timeout = 5000');
+
+    const schemaPath = resolveSchemaSqlPath(dirs);
+    if (!schemaPath) {
+      throw new Error('ไม่พบไฟล์โครงสร้างฐานข้อมูล (electron/schema.sql)');
+    }
+    const schemaSql = fs.readFileSync(schemaPath, 'utf8');
+    candidateDb.exec(schemaSql);
+
+    const migrationResult = maintenance.migrateDatabaseIfNeeded(candidateDb, dirs.root);
+    currentSchemaVersion = migrationResult.schemaVersion || maintenance.MINITAX_SCHEMA_VERSION;
+
+    const checkRow = candidateDb.prepare('PRAGMA integrity_check').get();
+    const checkVal = checkRow ? String(Object.values(checkRow)[0] || '').toLowerCase() : '';
+    if (checkVal !== 'ok') {
+      throw new Error(`ตรวจพบความเสียหายของฐานข้อมูล (PRAGMA integrity_check: ${checkVal})`);
+    }
+
+    dbInstance = candidateDb;
+    return dbInstance;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    dbInitError = message;
+    try {
+      if (candidateDb && typeof candidateDb.close === 'function') {
+        candidateDb.close();
+      }
+    } catch {
+      // Ignore close error
+    }
+    dbInstance = null;
+    maintenance.appendMaintenanceLog(
+      dirs.root,
+      'ERROR',
+      'SQLITE_INIT',
+      `ไม่สามารถเปิดฐานข้อมูล SQLite ได้: ${message}`
+    );
+    if (!options.silentDialog && dialog && typeof dialog.showErrorBox === 'function') {
+      dialog.showErrorBox(
+        'ไม่สามารถเปิดฐานข้อมูล SQLite ของ MiniTax Lite ได้',
+        `ระบบไม่สามารถเชื่อมต่อหรือตรวจสอบไฟล์ฐานข้อมูล:\n${dirs.dbFile}\n\nสาเหตุ: ${message}\n\nกรุณาตรวจสอบสิทธิ์การเขียนโฟลเดอร์ หรือรัน Check_MiniTax.bat เพื่อตรวจสอบและกู้คืนข้อมูลจาก Backup/`
+      );
+    }
+    return null;
+  }
+}
+
+function readSettingsFromDb(db, dirs) {
+  const defaults = createDefaultSettings(dirs);
+  const row = db.prepare('SELECT * FROM settings WHERE id = 1 LIMIT 1').get();
+  if (!row) {
+    const docCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM documents').get();
+    if (docCountRow && Number(docCountRow.cnt) > 0) {
+      defaults.firstTimeSetupCompleted = true;
+    }
+    return defaults;
+  }
+
+  const safeParse = (raw) => {
+    try {
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const merged = {
+    ...defaults,
+    ...safeParse(row.shop_json),
+    ...safeParse(row.vat_json),
+    ...safeParse(row.numbering_json),
+    ...safeParse(row.printing_json),
+    ...safeParse(row.preferences_json)
+  };
+
+  if (!merged.printLayout || !PRINT_LAYOUT_MAP[merged.printLayout]) {
+    merged.printLayout = 'A4_PORTRAIT_ORIGINAL_AND_COPY';
+  }
+  const spec = PRINT_LAYOUT_MAP[merged.printLayout];
+  if (spec) {
+    merged.paperSize = spec.pageSize;
+    merged.orientation = spec.orientation;
+  }
+  return merged;
+}
+
+function saveSettingsToDb(db, dirs, partial) {
+  const current = readSettingsFromDb(db, dirs);
+  const nextLayout =
+    partial && partial.printLayout && PRINT_LAYOUT_MAP[partial.printLayout]
+      ? partial.printLayout
+      : current.printLayout;
+  const spec = PRINT_LAYOUT_MAP[nextLayout] || { pageSize: 'A4', orientation: 'PORTRAIT' };
+
+  const updated = {
+    ...current,
+    ...(partial || {}),
+    printLayout: nextLayout,
+    paperSize: partial && partial.printLayout ? spec.pageSize : partial?.paperSize || current.paperSize,
+    orientation:
+      partial && partial.printLayout ? spec.orientation : partial?.orientation || current.orientation
+  };
+
+  const shopJson = JSON.stringify({
+    shopName: updated.shopName,
+    legalName: updated.legalName,
+    address: updated.address,
+    taxId: updated.taxId,
+    branchType: updated.branchType,
+    branchCode: updated.branchCode,
+    phone: updated.phone,
+    email: updated.email,
+    logoDataUrl: updated.logoDataUrl
+  });
+
+  const vatJson = JSON.stringify({
+    isVatRegistered: updated.isVatRegistered,
+    vatEffectiveDate: updated.vatEffectiveDate,
+    defaultVatRate: updated.defaultVatRate,
+    defaultPricingMode: updated.defaultPricingMode,
+    canIssueAbbreviatedTaxInvoice: updated.canIssueAbbreviatedTaxInvoice
+  });
+
+  const numberingJson = JSON.stringify({
+    numberingMode: updated.numberingMode,
+    digitLength: updated.digitLength,
+    numberingScope: updated.numberingScope,
+    prefixes: updated.prefixes
+  });
+
+  const printingJson = JSON.stringify({
+    paperSize: updated.paperSize,
+    orientation: updated.orientation,
+    printLayout: updated.printLayout,
+    defaultCopies: updated.defaultCopies,
+    printerName: updated.printerName,
+    showLogoOnDocument: updated.showLogoOnDocument,
+    showSignatureBlocks: updated.showSignatureBlocks,
+    showImeiOnDocument: updated.showImeiOnDocument,
+    templateFooterNote: updated.templateFooterNote
+  });
+
+  const preferencesJson = JSON.stringify({
+    dataDirectory: updated.dataDirectory,
+    backupDirectory: updated.backupDirectory,
+    backupDestinationType: updated.backupDestinationType,
+    autoBackupEnabled: updated.autoBackupEnabled,
+    autoBackupFrequency: updated.autoBackupFrequency,
+    autoBackupTime: updated.autoBackupTime,
+    backupOnExit: updated.backupOnExit,
+    retentionDailyDays: updated.retentionDailyDays,
+    retentionWeeklyWeeks: updated.retentionWeeklyWeeks,
+    retentionMonthlyMonths: updated.retentionMonthlyMonths,
+    encryptBackups: updated.encryptBackups,
+    trustedUpdateRepo: updated.trustedUpdateRepo,
+    theme: updated.theme,
+    firstTimeSetupCompleted: updated.firstTimeSetupCompleted
+  });
+
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO settings (id, shop_json, vat_json, numbering_json, printing_json, preferences_json, updated_at)
+     VALUES (1, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       shop_json = excluded.shop_json,
+       vat_json = excluded.vat_json,
+       numbering_json = excluded.numbering_json,
+       printing_json = excluded.printing_json,
+       preferences_json = excluded.preferences_json,
+       updated_at = excluded.updated_at`
+  ).run(shopJson, vatJson, numberingJson, printingJson, preferencesJson, nowIso);
+
+  db.prepare(
+    `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+     VALUES (?, 'UPDATE_SETTINGS', 'SETTINGS', 'Default', ?, 'DESKTOP', ?)`
+  ).run(`log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, nowIso, 'บันทึกการตั้งค่าร้านค้าและระบบลงฐานข้อมูล SQLite');
+
+  return updated;
+}
+
+function readCustomersFromDb(db) {
+  const rows = db
+    .prepare(
+      `SELECT id, customer_type, name, company_name, tax_id, address, branch_type, branch_code,
+              phone, email, notes, created_at, updated_at
+       FROM customers
+       ORDER BY updated_at DESC`
+    )
+    .all();
+
+  return rows.map((r) => ({
+    id: r.id,
+    customerType: r.customer_type,
+    name: r.name,
+    companyName: r.company_name || undefined,
+    taxId: r.tax_id || '',
+    address: r.address || '',
+    branchType: r.branch_type || 'HEAD_OFFICE',
+    branchCode: r.branch_code || '00000',
+    phone: r.phone || '',
+    email: r.email || undefined,
+    notes: r.notes || undefined,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  }));
+}
+
+function saveCustomerToDb(db, customerInput) {
+  const nowIso = new Date().toISOString();
+  const id = customerInput.id || `cust-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const existing = db.prepare('SELECT id, created_at FROM customers WHERE id = ? LIMIT 1').get(id);
+  const createdAt = existing ? existing.created_at : nowIso;
+
+  db.prepare(
+    `INSERT INTO customers (
+       id, customer_type, name, company_name, tax_id, address, branch_type, branch_code,
+       phone, email, notes, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       customer_type = excluded.customer_type,
+       name = excluded.name,
+       company_name = excluded.company_name,
+       tax_id = excluded.tax_id,
+       address = excluded.address,
+       branch_type = excluded.branch_type,
+       branch_code = excluded.branch_code,
+       phone = excluded.phone,
+       email = excluded.email,
+       notes = excluded.notes,
+       updated_at = excluded.updated_at`
+  ).run(
+    id,
+    customerInput.customerType || 'INDIVIDUAL',
+    customerInput.name || '',
+    customerInput.companyName || null,
+    customerInput.taxId || null,
+    customerInput.address || null,
+    customerInput.branchType || 'HEAD_OFFICE',
+    customerInput.branchCode || '00000',
+    customerInput.phone || null,
+    customerInput.email || null,
+    customerInput.notes || null,
+    createdAt,
+    nowIso
+  );
+
+  db.prepare(
+    `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+     VALUES (?, ?, 'CUSTOMER', ?, ?, 'DESKTOP', ?)`
+  ).run(
+    `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    existing ? 'UPDATE_CUSTOMER' : 'CREATE_CUSTOMER',
+    id,
+    nowIso,
+    `${existing ? 'แก้ไขข้อมูลลูกค้า' : 'เพิ่มลูกค้าใหม่'}: ${customerInput.companyName || customerInput.name}`
+  );
+
+  return {
+    ...customerInput,
+    id,
+    createdAt,
+    updatedAt: nowIso
+  };
+}
+
+function readDocumentsFromDb(db) {
+  const docRows = db
+    .prepare(`SELECT * FROM documents ORDER BY issue_date DESC, created_at DESC`)
+    .all();
+
+  if (docRows.length === 0) return [];
+
+  const itemRows = db
+    .prepare(`SELECT * FROM document_items ORDER BY document_id, line_number ASC`)
+    .all();
+  const deviceRows = db.prepare(`SELECT * FROM device_identifiers`).all();
+
+  const devicesByItem = new Map();
+  for (const d of deviceRows) {
+    if (!devicesByItem.has(d.document_item_id)) {
+      devicesByItem.set(d.document_item_id, []);
+    }
+    devicesByItem.get(d.document_item_id).push({
+      id: d.id,
+      imei1: d.imei_1 || undefined,
+      imei2: d.imei_2 || undefined,
+      serialNumber: d.serial_number || undefined,
+      brand: d.brand || undefined,
+      model: d.model || undefined,
+      storageCapacity: d.storage_capacity || undefined,
+      ram: d.ram || undefined,
+      color: d.color || undefined,
+      condition: d.condition || undefined,
+      warrantyPeriod: d.warranty_period || undefined,
+      warrantyExpireDate: d.warranty_expire_date || undefined,
+      notes: d.notes || undefined
+    });
+  }
+
+  const itemsByDoc = new Map();
+  for (const it of itemRows) {
+    if (!itemsByDoc.has(it.document_id)) {
+      itemsByDoc.set(it.document_id, []);
+    }
+    const gross = Math.round(Number(it.quantity) * Number(it.unit_price_satang));
+    const afterItemDisc = Math.max(0, gross - Number(it.discount_satang || 0));
+    itemsByDoc.get(it.document_id).push({
+      id: it.id,
+      productCode: it.product_code || undefined,
+      category: it.category,
+      description: it.description,
+      unit: it.unit || undefined,
+      quantity: Number(it.quantity),
+      unitPriceSatang: Number(it.unit_price_satang),
+      discountSatang: Number(it.discount_satang || 0),
+      taxTreatment: it.tax_treatment || 'STANDARD',
+      vatRate: Number(it.vat_rate ?? 7),
+      devices: devicesByItem.get(it.id) || [],
+      grossBeforeDiscountSatang: gross,
+      lineTotalAfterItemDiscountSatang: afterItemDisc,
+      allocatedDocDiscountSatang: 0,
+      netLineAmountSatang: Number(it.line_grand_total_satang),
+      taxBaseSatang: Number(it.tax_base_satang),
+      vatAmountSatang: Number(it.vat_amount_satang),
+      lineGrandTotalSatang: Number(it.line_grand_total_satang)
+    });
+  }
+
+  const safeJson = (str) => {
+    try {
+      return str ? JSON.parse(str) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  return docRows.map((r) => ({
+    id: r.id,
+    idempotencyKey: r.idempotency_key || undefined,
+    documentType: r.document_type,
+    documentNumber: r.document_number,
+    status: r.status,
+    transactionId: r.transaction_id,
+    countsAsPrimarySale: Boolean(r.counts_as_primary_sale),
+    recognizesOutputVat: Boolean(r.recognizes_output_vat),
+    issueDate: r.issue_date,
+    salesDate: r.sales_date,
+    taxDate: r.tax_date,
+    taxPeriod: r.tax_period,
+    pricingMode: r.pricing_mode,
+    vatRate: Number(r.vat_rate),
+    sellerSnapshot: safeJson(r.seller_snapshot_json),
+    buyerSnapshot: safeJson(r.buyer_snapshot_json),
+    contractNumber: r.contract_number ?? null,
+    items: itemsByDoc.get(r.id) || [],
+    subtotalSatang: Number(r.subtotal_satang),
+    itemDiscountTotalSatang: Number(r.item_discount_total_satang),
+    documentDiscountSatang: Number(r.document_discount_satang),
+    totalDiscountSatang: Number(r.total_discount_satang),
+    standardTaxBaseSatang: Number(r.standard_tax_base_satang),
+    zeroRatedBaseSatang: Number(r.zero_rated_base_satang),
+    exemptBaseSatang: Number(r.exempt_base_satang),
+    taxableAmountSatang: Number(r.taxable_amount_satang),
+    totalBeforeVatSatang: Number(r.total_before_vat_satang),
+    vatAmountSatang: Number(r.vat_amount_satang),
+    grandTotalSatang: Number(r.grand_total_satang),
+    thaiAmountInWords: r.thai_amount_in_words,
+    paymentMethod: r.payment_method,
+    paidAmountSatang: Number(r.paid_amount_satang),
+    outstandingSatang: Number(r.outstanding_satang),
+    referenceDocumentId: r.reference_document_id || undefined,
+    referenceDocumentNumber: r.reference_document_number || undefined,
+    referenceDocumentDate: r.reference_document_date || undefined,
+    adjustmentReason: r.adjustment_reason || undefined,
+    originalAmountSatang:
+      r.original_amount_satang !== null && r.original_amount_satang !== undefined
+        ? Number(r.original_amount_satang)
+        : undefined,
+    correctedAmountSatang:
+      r.corrected_amount_satang !== null && r.corrected_amount_satang !== undefined
+        ? Number(r.corrected_amount_satang)
+        : undefined,
+    differenceAmountSatang:
+      r.difference_amount_satang !== null && r.difference_amount_satang !== undefined
+        ? Number(r.difference_amount_satang)
+        : undefined,
+    cancelledAt: r.cancelled_at || undefined,
+    cancellationReason: r.cancellation_reason || undefined,
+    replacedByDocumentId: r.replaced_by_document_id || undefined,
+    replacedByDocumentNumber: r.replaced_by_document_number || undefined,
+    notes: r.notes || undefined,
+    templateVersion: r.template_version,
+    archivedPdfPath: r.archived_pdf_path || undefined,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  }));
+}
+
+function insertDocumentItemsAndDevices(db, docId, items) {
+  const insertItem = db.prepare(
+    `INSERT INTO document_items (
+      id, document_id, line_number, product_code, category, description, unit,
+      quantity, unit_price_satang, discount_satang, tax_treatment, vat_rate,
+      tax_base_satang, vat_amount_satang, line_grand_total_satang
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  const insertDevice = db.prepare(
+    `INSERT INTO device_identifiers (
+      id, document_item_id, imei_1, imei_2, serial_number, brand, model,
+      storage_capacity, ram, color, condition, warranty_period, warranty_expire_date, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  (items || []).forEach((item, idx) => {
+    const itemId = item.id || `${docId}-item-${idx + 1}`;
+    insertItem.run(
+      itemId,
+      docId,
+      idx + 1,
+      item.productCode || null,
+      item.category || 'โทรศัพท์มือถือ',
+      item.description || '',
+      item.unit || 'ชิ้น',
+      item.quantity || 1,
+      item.unitPriceSatang || 0,
+      item.discountSatang || 0,
+      item.taxTreatment || 'STANDARD',
+      item.vatRate ?? 7,
+      item.taxBaseSatang || 0,
+      item.vatAmountSatang || 0,
+      item.lineGrandTotalSatang || 0
+    );
+
+    (item.devices || []).forEach((dev, dIdx) => {
+      insertDevice.run(
+        dev.id || `${itemId}-dev-${dIdx + 1}`,
+        itemId,
+        dev.imei1 || null,
+        dev.imei2 || null,
+        dev.serialNumber || null,
+        dev.brand || null,
+        dev.model || null,
+        dev.storageCapacity || null,
+        dev.ram || null,
+        dev.color || null,
+        dev.condition || null,
+        dev.warrantyPeriod || null,
+        dev.warrantyExpireDate || null,
+        dev.notes || null
+      );
+    });
+  });
+}
+
+function saveDraftDocumentToDb(db, doc) {
+  const tx = db.transaction(() => {
+    const nowIso = new Date().toISOString();
+    const issueDate = doc.issueDate || nowIso.slice(0, 10);
+    const docId = doc.id || `draft-${Date.now()}`;
+    const draftNumber =
+      doc.documentNumber && String(doc.documentNumber).startsWith('DRAFT-')
+        ? doc.documentNumber
+        : `DRAFT-${Date.now().toString().slice(-6)}`;
+    const txId = doc.transactionId || `tx-draft-${Date.now()}`;
+    const contractNumber =
+      typeof doc.contractNumber === 'string' && doc.contractNumber.trim() !== ''
+        ? doc.contractNumber.trim()
+        : null;
+
+    db.prepare(
+      `INSERT OR IGNORE INTO sales_transactions (id, sales_date, primary_document_id, sale_total_satang, paid_total_satang, sale_status, created_at)
+       VALUES (?, ?, ?, ?, ?, 'DRAFT', ?)`
+    ).run(txId, doc.salesDate || issueDate, docId, doc.grandTotalSatang || 0, doc.paidAmountSatang || 0, nowIso);
+
+    db.prepare('DELETE FROM document_items WHERE document_id = ?').run(docId);
+
+    db.prepare(
+      `INSERT INTO documents (
+        id, idempotency_key, document_type, document_number, status, transaction_id,
+        counts_as_primary_sale, recognizes_output_vat, issue_date, sales_date, tax_date, tax_period,
+        pricing_mode, vat_rate, seller_snapshot_json, buyer_snapshot_json, contract_number,
+        subtotal_satang, item_discount_total_satang, document_discount_satang, total_discount_satang,
+        standard_tax_base_satang, zero_rated_base_satang, exempt_base_satang, taxable_amount_satang,
+        total_before_vat_satang, vat_amount_satang, grand_total_satang, thai_amount_in_words,
+        payment_method, paid_amount_satang, outstanding_satang,
+        reference_document_id, reference_document_number, reference_document_date, adjustment_reason,
+        original_amount_satang, corrected_amount_satang, difference_amount_satang,
+        notes, template_version, archived_pdf_path, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        document_type = excluded.document_type,
+        issue_date = excluded.issue_date,
+        sales_date = excluded.sales_date,
+        tax_date = excluded.tax_date,
+        tax_period = excluded.tax_period,
+        pricing_mode = excluded.pricing_mode,
+        vat_rate = excluded.vat_rate,
+        seller_snapshot_json = excluded.seller_snapshot_json,
+        buyer_snapshot_json = excluded.buyer_snapshot_json,
+        contract_number = excluded.contract_number,
+        subtotal_satang = excluded.subtotal_satang,
+        item_discount_total_satang = excluded.item_discount_total_satang,
+        document_discount_satang = excluded.document_discount_satang,
+        total_discount_satang = excluded.total_discount_satang,
+        standard_tax_base_satang = excluded.standard_tax_base_satang,
+        zero_rated_base_satang = excluded.zero_rated_base_satang,
+        exempt_base_satang = excluded.exempt_base_satang,
+        taxable_amount_satang = excluded.taxable_amount_satang,
+        total_before_vat_satang = excluded.total_before_vat_satang,
+        vat_amount_satang = excluded.vat_amount_satang,
+        grand_total_satang = excluded.grand_total_satang,
+        thai_amount_in_words = excluded.thai_amount_in_words,
+        payment_method = excluded.payment_method,
+        paid_amount_satang = excluded.paid_amount_satang,
+        outstanding_satang = excluded.outstanding_satang,
+        notes = excluded.notes,
+        updated_at = excluded.updated_at`
+    ).run(
+      docId,
+      null,
+      doc.documentType || 'TR',
+      draftNumber,
+      txId,
+      doc.countsAsPrimarySale === false ? 0 : 1,
+      doc.recognizesOutputVat === false ? 0 : 1,
+      issueDate,
+      doc.salesDate || issueDate,
+      doc.taxDate || issueDate,
+      doc.taxPeriod || issueDate.slice(0, 7),
+      doc.pricingMode || 'INCLUSIVE',
+      doc.vatRate ?? 7,
+      JSON.stringify(doc.sellerSnapshot || {}),
+      JSON.stringify(doc.buyerSnapshot || {}),
+      contractNumber,
+      doc.subtotalSatang || 0,
+      doc.itemDiscountTotalSatang || 0,
+      doc.documentDiscountSatang || 0,
+      doc.totalDiscountSatang || 0,
+      doc.standardTaxBaseSatang || 0,
+      doc.zeroRatedBaseSatang || 0,
+      doc.exemptBaseSatang || 0,
+      doc.taxableAmountSatang || 0,
+      doc.totalBeforeVatSatang || 0,
+      doc.vatAmountSatang || 0,
+      doc.grandTotalSatang || 0,
+      doc.thaiAmountInWords || '',
+      doc.paymentMethod || 'เงินสด',
+      doc.paidAmountSatang || 0,
+      doc.outstandingSatang || 0,
+      doc.referenceDocumentId || null,
+      doc.referenceDocumentNumber || null,
+      doc.referenceDocumentDate || null,
+      doc.adjustmentReason || null,
+      doc.originalAmountSatang ?? null,
+      doc.correctedAmountSatang ?? null,
+      doc.differenceAmountSatang ?? null,
+      doc.notes || null,
+      doc.templateVersion || maintenance.MINITAX_APP_VERSION,
+      null,
+      doc.createdAt || nowIso,
+      nowIso
+    );
+
+    insertDocumentItemsAndDevices(db, docId, doc.items || []);
+
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'SAVE_DRAFT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
+    ).run(`log-${Date.now()}`, docId, nowIso, `บันทึกฉบับร่าง ${draftNumber}`);
+
+    return {
+      ...doc,
+      id: docId,
+      documentNumber: draftNumber,
+      contractNumber,
+      status: 'DRAFT',
+      createdAt: doc.createdAt || nowIso,
+      updatedAt: nowIso
+    };
+  });
+
+  return tx();
+}
+
+function formatNumberingPeriodKey(issueDate, mode) {
+  const yearBE = Number(String(issueDate || '').slice(0, 4)) + 543;
+  const monthPart = String(issueDate || '').slice(5, 7) || '01';
+  if (mode === 'MONTHLY') return `${yearBE}-${monthPart}`;
+  if (mode === 'CONTINUOUS') return 'CONTINUOUS';
+  return String(yearBE);
+}
+
+/**
+ * Atomic Document Issuance Transaction in SQLite aligned with Schema v2 (incl. contract_number)
+ */
+function issueDocumentTransactional(db, payload, status = 'ISSUED', settingsOverride = null) {
+  const tx = db.transaction(() => {
+    const issueDate = payload.issueDate || new Date().toISOString().slice(0, 10);
+    const issueYearBE = Number(issueDate.slice(0, 4)) + 543;
+    const settingsRow = settingsOverride || readSettingsFromDb(db, null);
+    const numberingMode = settingsRow?.numberingMode || 'ANNUAL';
+    const digitLength = payload.digitLength || settingsRow?.digitLength || 6;
+    const periodKey = payload.periodKey || formatNumberingPeriodKey(issueDate, numberingMode);
+    const docType = payload.documentType || 'TR';
+    const scope = payload.scope ?? settingsRow?.numberingScope ?? '';
+    const prefix = payload.prefix || settingsRow?.prefixes?.[docType] || docType;
+    const nowIso = new Date().toISOString();
+
+    // Idempotency protection BEFORE sequence increment to prevent duplicate document numbers on retry/double-click
+    if (payload.idempotencyKey) {
+      const existing = db
+        .prepare(
+          `SELECT id, document_number, contract_number, created_at, updated_at
+           FROM documents
+           WHERE idempotency_key = ? AND status = ?
+           LIMIT 1`
+        )
+        .get(payload.idempotencyKey, status);
+      if (existing) {
+        return {
+          ...payload,
+          id: existing.id,
+          documentNumber: existing.document_number,
+          contractNumber: existing.contract_number ?? null,
+          status,
+          createdAt: existing.created_at,
+          updatedAt: existing.updated_at
+        };
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO sequences (id, document_type, period_key, prefix, scope, current_sequence, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?)
+       ON CONFLICT(document_type, period_key, scope) DO NOTHING`
+    ).run(`seq-${docType}-${periodKey}-${scope || 'default'}`, docType, periodKey, prefix, scope, nowIso);
+
+    const seqRow = db
+      .prepare(`SELECT current_sequence FROM sequences WHERE document_type = ? AND period_key = ? AND scope = ?`)
+      .get(docType, periodKey, scope);
+
+    let nextSeq = Number(seqRow?.current_sequence || 0) + 1;
+    const buildNumber = (seq) => {
+      const padded = String(seq).padStart(digitLength, '0');
+      const scopePart = scope ? `${scope}-` : '';
+      return periodKey === 'CONTINUOUS'
+        ? `${prefix}-${scopePart}${padded}`
+        : `${prefix}-${scopePart}${periodKey}-${padded}`;
+    };
+
+    let docNo = payload.documentNumber || buildNumber(nextSeq);
+    if (!payload.documentNumber) {
+      while (db.prepare('SELECT 1 FROM documents WHERE document_number = ? LIMIT 1').get(docNo)) {
+        nextSeq += 1;
+        docNo = buildNumber(nextSeq);
+      }
+    }
+
+    db.prepare(
+      `UPDATE sequences
+       SET current_sequence = ?, prefix = ?, updated_at = ?
+       WHERE document_type = ? AND period_key = ? AND scope = ?`
+    ).run(nextSeq, prefix, nowIso, docType, periodKey, scope);
+
+    // If upgrading from a DRAFT, remove draft record before issuing new immutable document
+    if (payload.id && String(payload.id).startsWith('draft-')) {
+      db.prepare('DELETE FROM documents WHERE id = ? AND status = ?').run(payload.id, 'DRAFT');
+    }
+
+    const docId =
+      payload.id && !String(payload.id).startsWith('draft-')
+        ? payload.id
+        : `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const txId = payload.transactionId || `tx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const contractNumber =
+      typeof payload.contractNumber === 'string' && payload.contractNumber.trim() !== ''
+        ? payload.contractNumber.trim()
+        : null;
+    const archivedPdfPath =
+      payload.archivedPdfPath || `Documents/${issueYearBE}/${issueDate.slice(5, 7)}/${docNo}.pdf`;
+
+    db.prepare(
+      `INSERT OR IGNORE INTO sales_transactions (id, sales_date, primary_document_id, sale_total_satang, paid_total_satang, sale_status, created_at)
+       VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)`
+    ).run(txId, payload.salesDate || issueDate, docId, payload.grandTotalSatang || 0, payload.paidAmountSatang || 0, nowIso);
+
+    db.prepare(
+      `INSERT INTO documents (
+        id, idempotency_key, document_type, document_number, status, transaction_id,
+        counts_as_primary_sale, recognizes_output_vat, issue_date, sales_date, tax_date, tax_period,
+        pricing_mode, vat_rate, seller_snapshot_json, buyer_snapshot_json, contract_number,
+        subtotal_satang, item_discount_total_satang, document_discount_satang, total_discount_satang,
+        standard_tax_base_satang, zero_rated_base_satang, exempt_base_satang, taxable_amount_satang,
+        total_before_vat_satang, vat_amount_satang, grand_total_satang, thai_amount_in_words,
+        payment_method, paid_amount_satang, outstanding_satang,
+        reference_document_id, reference_document_number, reference_document_date, adjustment_reason,
+        original_amount_satang, corrected_amount_satang, difference_amount_satang,
+        notes, template_version, archived_pdf_path, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      docId,
+      payload.idempotencyKey || null,
+      docType,
+      docNo,
+      status,
+      txId,
+      payload.countsAsPrimarySale === false ? 0 : 1,
+      payload.recognizesOutputVat === false ? 0 : 1,
+      issueDate,
+      payload.salesDate || issueDate,
+      payload.taxDate || issueDate,
+      payload.taxPeriod || issueDate.slice(0, 7),
+      payload.pricingMode || 'INCLUSIVE',
+      payload.vatRate ?? 7,
+      JSON.stringify(payload.sellerSnapshot || {}),
+      JSON.stringify(payload.buyerSnapshot || {}),
+      contractNumber,
+      payload.subtotalSatang || 0,
+      payload.itemDiscountTotalSatang || 0,
+      payload.documentDiscountSatang || 0,
+      payload.totalDiscountSatang || 0,
+      payload.standardTaxBaseSatang || 0,
+      payload.zeroRatedBaseSatang || 0,
+      payload.exemptBaseSatang || 0,
+      payload.taxableAmountSatang || 0,
+      payload.totalBeforeVatSatang || 0,
+      payload.vatAmountSatang || 0,
+      payload.grandTotalSatang || 0,
+      payload.thaiAmountInWords || '',
+      payload.paymentMethod || 'เงินสด',
+      payload.paidAmountSatang || 0,
+      payload.outstandingSatang || 0,
+      payload.referenceDocumentId || null,
+      payload.referenceDocumentNumber || null,
+      payload.referenceDocumentDate || null,
+      payload.adjustmentReason || null,
+      payload.originalAmountSatang ?? null,
+      payload.correctedAmountSatang ?? null,
+      payload.differenceAmountSatang ?? null,
+      payload.notes || null,
+      payload.templateVersion || maintenance.MINITAX_APP_VERSION,
+      archivedPdfPath,
+      nowIso,
+      nowIso
+    );
+
+    insertDocumentItemsAndDevices(db, docId, payload.items || []);
+
+    // If replacing STAX -> TAX, mark STAX as REPLACED so primary sales & output VAT aren't double-counted
+    if (docType === 'TAX' && payload.referenceDocumentId) {
+      db.prepare(
+        `UPDATE documents
+         SET status = 'REPLACED',
+             replaced_by_document_id = ?,
+             replaced_by_document_number = ?,
+             updated_at = ?
+         WHERE id = ? AND document_type = 'STAX'`
+      ).run(docId, docNo, nowIso, payload.referenceDocumentId);
+    }
+
+    // If issuing a follow-up REC against an unpaid TAX invoice, update original invoice payment balances
+    if (docType === 'REC' && payload.countsAsPrimarySale === false && payload.referenceDocumentId) {
+      const orig = db
+        .prepare('SELECT id, grand_total_satang, paid_amount_satang FROM documents WHERE id = ? LIMIT 1')
+        .get(payload.referenceDocumentId);
+      if (orig) {
+        const newPaid = Math.min(
+          Number(orig.grand_total_satang || 0),
+          Number(orig.paid_amount_satang || 0) + Number(payload.paidAmountSatang || 0)
+        );
+        const newOutstanding = Math.max(0, Number(orig.grand_total_satang || 0) - newPaid);
+        db.prepare(
+          `UPDATE documents
+           SET paid_amount_satang = ?, outstanding_satang = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(newPaid, newOutstanding, nowIso, orig.id);
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'ISSUE_DOCUMENT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
+    ).run(
+      `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      docId,
+      nowIso,
+      `ออกเอกสาร ${docNo}${contractNumber ? ` (สัญญา ${contractNumber})` : ''}`
+    );
+
+    return {
+      ...payload,
+      id: docId,
+      documentNumber: docNo,
+      contractNumber,
+      status,
+      templateVersion: payload.templateVersion || maintenance.MINITAX_APP_VERSION,
+      archivedPdfPath,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+  });
+
+  return tx();
+}
+
+function cancelDocumentTransactional(db, docId, reason) {
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    throw new Error('กรุณาระบุสาเหตุการยกเลิกเอกสาร');
+  }
+  const nowIso = new Date().toISOString();
+  const tx = db.transaction(() => {
+    const existing = db.prepare('SELECT id, document_number FROM documents WHERE id = ? LIMIT 1').get(docId);
+    if (!existing) {
+      throw new Error('ไม่พบเอกสารที่ต้องการยกเลิกในฐานข้อมูล SQLite');
+    }
+    db.prepare(
+      `UPDATE documents
+       SET status = 'CANCELLED', cancelled_at = ?, cancellation_reason = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(nowIso, cleanReason, nowIso, docId);
+
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'CANCEL_DOCUMENT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
+    ).run(
+      `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      docId,
+      nowIso,
+      `ยกเลิกเอกสาร ${existing.document_number} สาเหตุ: ${cleanReason}`
+    );
+    return { ok: true, id: docId, documentNumber: existing.document_number };
+  });
+  return tx();
+}
+
+function readPurchaseVatFromDb(db) {
+  const rows = db
+    .prepare(`SELECT * FROM purchase_vat ORDER BY invoice_date DESC, created_at DESC`)
+    .all();
+
+  return rows.map((r) => ({
+    id: r.id,
+    invoiceDate: r.invoice_date,
+    receiveDate: r.receive_date,
+    taxPeriod: r.tax_period,
+    invoiceNumber: r.invoice_number,
+    supplierName: r.supplier_name,
+    supplierTaxId: r.supplier_tax_id,
+    branchType: r.branch_type,
+    branchCode: r.branch_code,
+    taxableAmountSatang: Number(r.taxable_amount_satang),
+    vatAmountSatang: Number(r.vat_amount_satang),
+    totalAmountSatang: Number(r.total_amount_satang),
+    deductibilityStatus: r.deductibility_status,
+    deductibleVatSatang: Number(r.deductible_vat_satang),
+    nonDeductibleVatSatang: Number(r.non_deductible_vat_satang),
+    adjustmentReference: r.adjustment_reference || undefined,
+    notes: r.notes || undefined,
+    attachments: [],
+    createdAt: r.created_at
+  }));
+}
+
+function savePurchaseVatToDb(db, recordInput) {
+  const nowIso = new Date().toISOString();
+  const cleanTaxId = String(recordInput.supplierTaxId || '').replace(/\D/g, '');
+  const cleanInvNo = String(recordInput.invoiceNumber || '').trim();
+
+  const dup = db
+    .prepare(
+      `SELECT id FROM purchase_vat
+       WHERE lower(trim(invoice_number)) = lower(?) AND replace(supplier_tax_id, '-', '') = ? AND id != ?
+       LIMIT 1`
+    )
+    .get(cleanInvNo, cleanTaxId, recordInput.id || '');
+  if (dup) {
+    throw new Error(
+      `เลขที่ใบกำกับภาษีซื้อซ้ำ: ผู้ขายเลขผู้เสียภาษี ${recordInput.supplierTaxId} มีใบกำกับภาษีเลขที่ ${recordInput.invoiceNumber} ในระบบแล้ว`
+    );
+  }
+
+  const id = recordInput.id || `pvat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  db.prepare(
+    `INSERT INTO purchase_vat (
+       id, invoice_date, receive_date, tax_period, invoice_number, supplier_name,
+       supplier_tax_id, branch_type, branch_code, taxable_amount_satang, vat_amount_satang,
+       total_amount_satang, deductibility_status, deductible_vat_satang, non_deductible_vat_satang,
+       adjustment_reference, notes, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       invoice_date = excluded.invoice_date,
+       receive_date = excluded.receive_date,
+       tax_period = excluded.tax_period,
+       invoice_number = excluded.invoice_number,
+       supplier_name = excluded.supplier_name,
+       supplier_tax_id = excluded.supplier_tax_id,
+       branch_type = excluded.branch_type,
+       branch_code = excluded.branch_code,
+       taxable_amount_satang = excluded.taxable_amount_satang,
+       vat_amount_satang = excluded.vat_amount_satang,
+       total_amount_satang = excluded.total_amount_satang,
+       deductibility_status = excluded.deductibility_status,
+       deductible_vat_satang = excluded.deductible_vat_satang,
+       non_deductible_vat_satang = excluded.non_deductible_vat_satang,
+       adjustment_reference = excluded.adjustment_reference,
+       notes = excluded.notes`
+  ).run(
+    id,
+    recordInput.invoiceDate,
+    recordInput.receiveDate || recordInput.invoiceDate,
+    recordInput.taxPeriod || String(recordInput.invoiceDate).slice(0, 7),
+    cleanInvNo,
+    recordInput.supplierName,
+    recordInput.supplierTaxId,
+    recordInput.branchType || 'HEAD_OFFICE',
+    recordInput.branchCode || '00000',
+    recordInput.taxableAmountSatang || 0,
+    recordInput.vatAmountSatang || 0,
+    recordInput.totalAmountSatang || 0,
+    recordInput.deductibilityStatus || 'DEDUCTIBLE',
+    recordInput.deductibleVatSatang || 0,
+    recordInput.nonDeductibleVatSatang || 0,
+    recordInput.adjustmentReference || null,
+    recordInput.notes || null,
+    nowIso
+  );
+
+  db.prepare(
+    `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+     VALUES (?, 'SAVE_PURCHASE_VAT', 'PURCHASE_VAT', ?, ?, 'DESKTOP', ?)`
+  ).run(`log-${Date.now()}`, id, nowIso, `บันทึกภาษีซื้อ ${cleanInvNo} จาก ${recordInput.supplierName}`);
+
+  return {
+    ...recordInput,
+    id,
+    createdAt: nowIso
+  };
+}
+
+function readAuditLogsFromDb(db) {
+  const rows = db
+    .prepare(`SELECT id, action, entity_type, entity_id, timestamp, details FROM audit_logs ORDER BY timestamp DESC LIMIT 500`)
+    .all();
+  return rows.map((r) => ({
+    id: r.id,
+    action: r.action,
+    entityType: r.entity_type,
+    entityId: r.entity_id,
+    timestamp: r.timestamp,
+    details: r.details
+  }));
+}
+
+function listBackupHistoryFromDisk(dirs, docCount, custCount) {
+  if (!dirs || !fs.existsSync(dirs.backup)) return [];
+  const files = fs
+    .readdirSync(dirs.backup)
+    .filter((f) => f.startsWith('MiniTax_Backup_') && (f.endsWith('.zip') || f.endsWith('.db')))
+    .map((name) => {
+      const fullPath = path.join(dirs.backup, name);
+      const stat = fs.statSync(fullPath);
+      const upper = name.toUpperCase();
+      let triggerType = 'MANUAL';
+      if (upper.includes('PREUPDATE') || upper.includes('PRE_UPDATE')) triggerType = 'PRE_UPDATE';
+      else if (upper.includes('PRERESTORE') || upper.includes('PRE_RESTORE')) triggerType = 'PRE_RESTORE';
+      else if (upper.includes('AUTO')) triggerType = 'ON_EXIT';
+      return {
+        id: `bk-file-${name}`,
+        fileName: name,
+        destinationPath: fullPath,
+        destinationType: 'LOCAL_FOLDER',
+        createdAt: stat.mtime.toISOString(),
+        sizeBytes: stat.size,
+        status: 'SUCCESS',
+        triggerType,
+        verified: true,
+        isProtected: triggerType === 'PRE_UPDATE' || triggerType === 'PRE_RESTORE',
+        isEncrypted: false,
+        documentCount: docCount,
+        customerCount: custCount,
+        manifest: {
+          backupFormatVersion: '1.3',
+          applicationVersion: maintenance.MINITAX_APP_VERSION,
+          databaseSchemaVersion: currentSchemaVersion,
+          databaseUuid: 'sqlite-local',
+          profileId: 'Default',
+          shopName: 'MiniTax Lite',
+          createdAt: stat.mtime.toISOString(),
+          documentCount: docCount,
+          customerCount: custCount,
+          purchaseVatCount: 0,
+          files: []
+        }
+      };
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  return files;
+}
+
+function runIntegrityCheckOnDb(db) {
+  const checkedAt = new Date().toISOString();
+  const checkRow = db.prepare('PRAGMA integrity_check').get();
+  const checkVal = checkRow ? String(Object.values(checkRow)[0] || '') : '';
+  const integrityOk = checkVal.toLowerCase() === 'ok';
+  const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
+  const docCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM documents').get()?.cnt || 0);
+  const seqCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sequences').get()?.cnt || 0);
+
+  if (!integrityOk || fkViolations.length > 0) {
+    return {
+      ok: false,
+      messageTh: `พบปัญหาความสมบูรณ์ของฐานข้อมูล SQLite: integrity=${checkVal}, foreign_key_errors=${fkViolations.length}`,
+      checkedAt
+    };
+  }
+
+  db.prepare(
+    `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+     VALUES (?, 'INTEGRITY_CHECK', 'DATABASE', 'Default', ?, 'DESKTOP', ?)`
+  ).run(
+    `log-${Date.now()}`,
+    checkedAt,
+    `ตรวจสอบความสมบูรณ์ฐานข้อมูล SQLite ปกติ (${docCount} เอกสาร, ${seqCount} ลำดับเลขที่)`
+  );
+
+  return {
+    ok: true,
+    messageTh: `ฐานข้อมูล minitax.db สมบูรณ์ 100% (Schema v${currentSchemaVersion} • PRAGMA integrity_check: OK • เอกสาร ${docCount} รายการ)`,
+    checkedAt
+  };
+}
+
+function reconcileSequencesOnDb(db) {
+  const nowIso = new Date().toISOString();
+  const docs = db
+    .prepare(`SELECT document_type, document_number, status FROM documents WHERE status != 'DRAFT'`)
+    .all();
+  const existingSeqs = db.prepare(`SELECT * FROM sequences`).all();
+
+  const maxMap = new Map();
+  for (const s of existingSeqs) {
+    const key = `${s.document_type}|${s.period_key}|${s.scope || ''}`;
+    maxMap.set(key, { ...s });
+  }
+
+  for (const d of docs) {
+    const parts = String(d.document_number || '').split('-');
+    const lastPart = parts[parts.length - 1] || '';
+    const parsedNum = parseInt(lastPart, 10);
+    if (!Number.isFinite(parsedNum) || parsedNum <= 0) continue;
+
+    // Infer periodKey (second-to-last segment if 3+ parts like TAX-2569-000001)
+    let periodKey = 'CONTINUOUS';
+    if (parts.length >= 3) {
+      periodKey = parts.slice(1, parts.length - 1).join('-');
+      if (/^\d{4}$/.test(parts[1]) && parts.length === 4 && /^\d{2}$/.test(parts[2])) {
+        periodKey = `${parts[1]}-${parts[2]}`;
+      }
+    }
+    const key = `${d.document_type}|${periodKey}|`;
+    const cur = maxMap.get(key) || {
+      id: `seq-${d.document_type}-${periodKey}-default`,
+      document_type: d.document_type,
+      period_key: periodKey,
+      prefix: parts[0] || d.document_type,
+      scope: '',
+      current_sequence: 0
+    };
+    if (parsedNum > Number(cur.current_sequence || 0)) {
+      cur.current_sequence = parsedNum;
+    }
+    maxMap.set(key, cur);
+  }
+
+  const upsertSeq = db.prepare(
+    `INSERT INTO sequences (id, document_type, period_key, prefix, scope, current_sequence, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(document_type, period_key, scope) DO UPDATE SET
+       current_sequence = excluded.current_sequence,
+       updated_at = excluded.updated_at`
+  );
+
+  const tx = db.transaction(() => {
+    for (const row of maxMap.values()) {
+      upsertSeq.run(
+        row.id,
+        row.document_type,
+        row.period_key,
+        row.prefix,
+        row.scope || '',
+        row.current_sequence,
+        nowIso
+      );
+    }
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'RECONCILE_SEQUENCES', 'DATABASE', 'Default', ?, 'DESKTOP', ?)`
+    ).run(`log-${Date.now()}`, nowIso, 'ตรวจสอบและซิงค์ลำดับเลขที่เอกสารใน SQLite เรียบร้อยแล้ว');
+  });
+  tx();
+
+  return Array.from(maxMap.values()).map((r) => ({
+    id: r.id,
+    documentType: r.document_type,
+    periodKey: r.period_key,
+    prefix: r.prefix,
+    scope: r.scope || '',
+    currentSequence: Number(r.current_sequence),
+    updatedAt: nowIso
+  }));
+}
+
+async function restoreFullJsonStateToDb(db, dirs, jsonContent) {
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonContent);
+  } catch {
+    throw new Error('ไฟล์สำรองข้อมูลไม่สมบูรณ์: รูปแบบ JSON ไม่ถูกต้อง');
+  }
+  if (!parsed.settings || !Array.isArray(parsed.documents) || !Array.isArray(parsed.customers)) {
+    throw new Error('ไฟล์สำรองข้อมูลไม่สมบูรณ์: ไม่พบตารางข้อมูลหลัก (settings, documents, customers)');
+  }
+  if (
+    parsed.manifest?.databaseSchemaVersion &&
+    Number(parsed.manifest.databaseSchemaVersion) > maintenance.MINITAX_SCHEMA_VERSION
+  ) {
+    throw new Error('ฐานข้อมูลไม่รองรับโปรแกรมเวอร์ชันนี้ (Schema เวอร์ชันใหม่กว่าโปรแกรมปัจจุบัน)');
+  }
+
+  // Create pre-restore safety backup before touching SQLite rows
+  if (dirs && dirs.backup) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const preRestorePath = path.join(dirs.backup, `MiniTax_Backup_PreRestore_${stamp}.db`);
+    if (typeof db.backup === 'function') {
+      await db.backup(preRestorePath);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const tx = db.transaction(() => {
+    db.prepare('DELETE FROM device_identifiers').run();
+    db.prepare('DELETE FROM document_items').run();
+    db.prepare('DELETE FROM documents').run();
+    db.prepare('DELETE FROM sales_transactions').run();
+    db.prepare('DELETE FROM customers').run();
+    db.prepare('DELETE FROM purchase_vat').run();
+    db.prepare('DELETE FROM sequences').run();
+
+    saveSettingsToDb(db, dirs, parsed.settings);
+
+    for (const c of parsed.customers) {
+      saveCustomerToDb(db, c);
+    }
+
+    for (const doc of parsed.documents) {
+      const txId = doc.transactionId || `tx-rest-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      db.prepare(
+        `INSERT OR IGNORE INTO sales_transactions (id, sales_date, primary_document_id, sale_total_satang, paid_total_satang, sale_status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)`
+      ).run(txId, doc.salesDate || doc.issueDate, doc.id, doc.grandTotalSatang || 0, doc.paidAmountSatang || 0, doc.createdAt || nowIso);
+
+      db.prepare(
+        `INSERT INTO documents (
+          id, idempotency_key, document_type, document_number, status, transaction_id,
+          counts_as_primary_sale, recognizes_output_vat, issue_date, sales_date, tax_date, tax_period,
+          pricing_mode, vat_rate, seller_snapshot_json, buyer_snapshot_json, contract_number,
+          subtotal_satang, item_discount_total_satang, document_discount_satang, total_discount_satang,
+          standard_tax_base_satang, zero_rated_base_satang, exempt_base_satang, taxable_amount_satang,
+          total_before_vat_satang, vat_amount_satang, grand_total_satang, thai_amount_in_words,
+          payment_method, paid_amount_satang, outstanding_satang,
+          reference_document_id, reference_document_number, reference_document_date, adjustment_reason,
+          original_amount_satang, corrected_amount_satang, difference_amount_satang,
+          cancelled_at, cancellation_reason, replaced_by_document_id, replaced_by_document_number,
+          notes, template_version, archived_pdf_path, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        doc.id,
+        doc.idempotencyKey || null,
+        doc.documentType,
+        doc.documentNumber,
+        doc.status || 'ISSUED',
+        txId,
+        doc.countsAsPrimarySale === false ? 0 : 1,
+        doc.recognizesOutputVat === false ? 0 : 1,
+        doc.issueDate,
+        doc.salesDate || doc.issueDate,
+        doc.taxDate || doc.issueDate,
+        doc.taxPeriod || String(doc.issueDate).slice(0, 7),
+        doc.pricingMode || 'INCLUSIVE',
+        doc.vatRate ?? 7,
+        JSON.stringify(doc.sellerSnapshot || {}),
+        JSON.stringify(doc.buyerSnapshot || {}),
+        doc.contractNumber ?? null,
+        doc.subtotalSatang || 0,
+        doc.itemDiscountTotalSatang || 0,
+        doc.documentDiscountSatang || 0,
+        doc.totalDiscountSatang || 0,
+        doc.standardTaxBaseSatang || 0,
+        doc.zeroRatedBaseSatang || 0,
+        doc.exemptBaseSatang || 0,
+        doc.taxableAmountSatang || 0,
+        doc.totalBeforeVatSatang || 0,
+        doc.vatAmountSatang || 0,
+        doc.grandTotalSatang || 0,
+        doc.thaiAmountInWords || '',
+        doc.paymentMethod || 'เงินสด',
+        doc.paidAmountSatang || 0,
+        doc.outstandingSatang || 0,
+        doc.referenceDocumentId || null,
+        doc.referenceDocumentNumber || null,
+        doc.referenceDocumentDate || null,
+        doc.adjustmentReason || null,
+        doc.originalAmountSatang ?? null,
+        doc.correctedAmountSatang ?? null,
+        doc.differenceAmountSatang ?? null,
+        doc.cancelledAt || null,
+        doc.cancellationReason || null,
+        doc.replacedByDocumentId || null,
+        doc.replacedByDocumentNumber || null,
+        doc.notes || null,
+        doc.templateVersion || maintenance.MINITAX_APP_VERSION,
+        doc.archivedPdfPath || null,
+        doc.createdAt || nowIso,
+        doc.updatedAt || nowIso
+      );
+
+      insertDocumentItemsAndDevices(db, doc.id, doc.items || []);
+    }
+
+    for (const pv of parsed.purchaseVat || []) {
+      savePurchaseVatToDb(db, pv);
+    }
+
+    reconcileSequencesOnDb(db);
+
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'RESTORE_BACKUP', 'RESTORE', 'Default', ?, 'DESKTOP', ?)`
+    ).run(
+      `log-${Date.now()}`,
+      nowIso,
+      `กู้คืนข้อมูลลง SQLite สำเร็จ (${parsed.documents.length} เอกสาร, ${parsed.customers.length} ลูกค้า)`
+    );
+  });
+
+  tx();
+  return { ok: true };
+}
+
+function clearAllDataInDb(db, dirs) {
+  const nowIso = new Date().toISOString();
+  const tx = db.transaction(() => {
+    db.prepare('DELETE FROM device_identifiers').run();
+    db.prepare('DELETE FROM document_items').run();
+    db.prepare('DELETE FROM documents').run();
+    db.prepare('DELETE FROM sales_transactions').run();
+    db.prepare('DELETE FROM customers').run();
+    db.prepare('DELETE FROM purchase_vat').run();
+    db.prepare('DELETE FROM sequences').run();
+    db.prepare('DELETE FROM audit_logs').run();
+    db.prepare('DELETE FROM settings').run();
+
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'CLEAR_ALL_DATA', 'DATABASE', 'Default', ?, 'DESKTOP', ?)`
+    ).run(`log-${Date.now()}`, nowIso, 'ล้างข้อมูลทั้งหมดในฐานข้อมูล SQLite โดยคำสั่งผู้ดูแลร้าน');
+  });
+  tx();
+  return loadInitialStateFromDb(db, dirs);
+}
+
+function loadInitialStateFromDb(db, dirs) {
+  if (!db) {
+    return {
+      settings: createDefaultSettings(dirs),
+      customers: [],
+      documents: [],
+      purchaseVatRecords: [],
+      auditLogs: [],
+      backupHistory: [],
+      dbError: dbInitError || 'ไม่สามารถเชื่อมต่อฐานข้อมูล SQLite ได้'
+    };
+  }
+  const settings = readSettingsFromDb(db, dirs);
+  const customers = readCustomersFromDb(db);
+  const documents = readDocumentsFromDb(db);
+  const purchaseVatRecords = readPurchaseVatFromDb(db);
+  const auditLogs = readAuditLogsFromDb(db);
+  const backupHistory = listBackupHistoryFromDisk(dirs, documents.length, customers.length);
+  return {
+    settings,
+    customers,
+    documents,
+    purchaseVatRecords,
+    auditLogs,
+    backupHistory,
+    dbError: null
+  };
+}
+
+/**
+ * Backup Retention Pruning (Daily 14, Weekly 8, Monthly 12, Yearly 5)
+ */
+function applyBackupRetentionPolicy(backupDir) {
+  if (!fs.existsSync(backupDir)) return;
+  const files = fs
+    .readdirSync(backupDir)
+    .filter((f) => f.startsWith('MiniTax_Backup_') && !f.includes('PreUpdate') && (f.endsWith('.zip') || f.endsWith('.db')))
+    .map((name) => {
+      const fullPath = path.join(backupDir, name);
+      const stat = fs.statSync(fullPath);
+      return { name, fullPath, mtime: stat.mtime };
+    })
+    .sort((a, b) => b.mtime.getTime() - a.mtime.getTime());
+
+  const maxTotalSnapshots = 14 + 8 + 12 + 5;
+  if (files.length > maxTotalSnapshots) {
+    files.slice(maxTotalSnapshots).forEach((oldFile) => {
+      try {
+        fs.unlinkSync(oldFile.fullPath);
+      } catch {
+        // Ignore deletion errors
+      }
+    });
+  }
+}
+
+function verifyOfflineUpdatePackage(filePath, signatureBase64, publicKeyPem = maintenance.EMBEDDED_TRUSTED_PUBLIC_KEY_PEM) {
+  if (!fs.existsSync(filePath)) {
+    return { valid: false, reason: 'ไม่พบไฟล์แพ็กเกจอัปเดต' };
+  }
+  const fileBuffer = fs.readFileSync(filePath);
+  const shaCheck = maintenance.verifyPackageSha256(fileBuffer);
+  const sigCheck = maintenance.verifyManifestSignature({
+    manifestBytes: fileBuffer,
+    signatureBase64,
+    publicKeyPem
+  });
+
+  if (!sigCheck.valid) {
+    return {
+      valid: false,
+      sha256: shaCheck.sha256,
+      signingConfigured: sigCheck.signingConfigured,
+      reason: sigCheck.reason
+    };
+  }
+
+  return { valid: true, sha256: shaCheck.sha256, signingConfigured: true };
+}
+
+function resolvePrintPdfOptions(printLayout) {
+  switch (printLayout) {
+    case 'A4_LANDSCAPE_LEFT':
+    case 'A4_LANDSCAPE_RIGHT':
+    case 'A4_LANDSCAPE_ORIGINAL_AND_COPY':
+      return { pageSize: 'A4', landscape: true };
+    case 'A5_PORTRAIT':
+      return { pageSize: 'A5', landscape: false };
+    case 'A5_LANDSCAPE':
+      return { pageSize: 'A5', landscape: true };
+    case 'A4_PORTRAIT_ORIGINAL_AND_COPY':
+    case 'A4_PORTRAIT_TOP':
+    case 'A4_PORTRAIT_BOTTOM':
+    case 'A4_PORTRAIT':
+    case 'A4_PORTRAIT_TWO_DOCS_PER_SHEET':
+    default:
+      return { pageSize: 'A4', landscape: false };
+  }
+}
+
+function fetchGithubLatestReleaseJson(repoSlug) {
+  return new Promise((resolve, reject) => {
+    const clean = String(repoSlug || '')
+      .trim()
+      .replace(/^https?:\/\/github\.com\//i, '')
+      .replace(/\.git$/i, '')
+      .replace(/\/+$/, '');
+    if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(clean)) {
+      reject(new Error('รูปแบบชื่อ Repository ไม่ถูกต้อง (ต้องเป็น owner/repo)'));
+      return;
+    }
+
+    const req = https.get(
+      `https://api.github.com/repos/${clean}/releases/latest`,
+      {
+        headers: {
+          'User-Agent': `MiniTax-Lite-Desktop-Updater/${maintenance.MINITAX_APP_VERSION}`,
+          Accept: 'application/vnd.github+json'
+        },
+        timeout: 12000
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode && res.statusCode >= 400) {
+            reject(new Error(`GitHub API HTTP ${res.statusCode}`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(raw));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy(new Error('หมดเวลาเชื่อมต่อ GitHub Releases'));
+    });
+  });
+}
+
+let mainWindowRef = null;
+
+function createMainWindow(options = {}) {
+  const mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1024,
     minHeight: 720,
-    title: 'MiniTax Lite V1.0 — Mobile Shop Edition',
+    show: options.show !== false,
+    title: `MiniTax Lite V1.1 — โปรแกรมออกใบกำกับภาษีและใบเสร็จรับเงินสำหรับร้านมือถือ`,
+    backgroundColor: '#f8fafc',
+    autoHideMenuBar: true,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true,
-      preload: path.join(__dirname, 'preload.cjs'),
-    },
-  });
-
-  if (process.env.VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
-  } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
-  }
-}
-
-// Single instance lock to prevent multiple uncontrolled writer processes on the same SQLite profile
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
-if (!gotSingleInstanceLock) {
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+      sandbox: false
     }
   });
 
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    mainWindow.loadURL(devServerUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+
+  return mainWindow;
+}
+
+async function runHeadlessSmokeTest() {
+  const dirs = ensurePortableDirectories();
+  const db = initSqliteDatabase(dirs, { silentDialog: true });
+  if (!db) {
+    console.error(`[SMOKE_TEST_FAIL] SQLite init failed: ${dbInitError}`);
+    app.exit(1);
+    return;
+  }
+
+  try {
+    const check = db.prepare('PRAGMA integrity_check').get();
+    const checkVal = check ? String(Object.values(check)[0] || '').toLowerCase() : '';
+    if (checkVal !== 'ok') {
+      throw new Error(`PRAGMA integrity_check failed: ${checkVal}`);
+    }
+
+    const requiredTables = [
+      'app_metadata',
+      'settings',
+      'customers',
+      'sales_transactions',
+      'documents',
+      'document_items',
+      'device_identifiers',
+      'purchase_vat',
+      'sequences',
+      'audit_logs'
+    ];
+    for (const tbl of requiredTables) {
+      const exists = db
+        .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`)
+        .get(tbl);
+      if (!exists) {
+        throw new Error(`Missing required SQLite table: ${tbl}`);
+      }
+    }
+
+    const smokeWin = createMainWindow({ show: false });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out loading dist/index.html')), 15000);
+      smokeWin.webContents.once('did-finish-load', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      smokeWin.webContents.once('did-fail-load', (_e, code, desc) => {
+        clearTimeout(timer);
+        reject(new Error(`Failed to load UI: ${code} ${desc}`));
+      });
+    });
+
+    const uiReady = await smokeWin.webContents.executeJavaScript(
+      `Boolean(document.getElementById('root') && document.body)`
+    );
+    if (!uiReady) {
+      throw new Error('Renderer root element failed to initialize');
+    }
+
+    if (!smokeWin.isDestroyed()) {
+      smokeWin.destroy();
+    }
+
+    console.log(
+      `[SMOKE_TEST_PASS] version=${maintenance.MINITAX_APP_VERSION} schema=v${currentSchemaVersion} root="${dirs.root}" db="${dirs.dbFile}" integrity=ok`
+    );
+    db.close();
+    dbInstance = null;
+    app.exit(0);
+  } catch (err) {
+    console.error(`[SMOKE_TEST_FAIL] ${err instanceof Error ? err.message : String(err)}`);
+    try {
+      if (db && typeof db.close === 'function') db.close();
+    } catch {
+      // ignore
+    }
+    app.exit(1);
+  }
+}
+
+const isSmokeTestMode = Array.isArray(process.argv) && process.argv.includes('--smoke-test');
+const isUpdaterMode = Array.isArray(process.argv) && process.argv.includes('--updater-mode');
+
+if (app && !isUpdaterMode) {
+  if (!isSmokeTestMode) {
+    const gotLock = app.requestSingleInstanceLock();
+    if (!gotLock) {
+      app.quit();
+    } else {
+      app.on('second-instance', () => {
+        if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+          if (mainWindowRef.isMinimized()) mainWindowRef.restore();
+          mainWindowRef.focus();
+        }
+      });
+    }
+  }
+
   app.whenReady().then(() => {
-    createMainWindow();
+    if (isSmokeTestMode) {
+      void runHeadlessSmokeTest();
+      return;
+    }
+
+    const dirs = ensurePortableDirectories();
+    const db = initSqliteDatabase(dirs, { silentDialog: false });
+
+    ipcMain.handle('minitax:get-runtime-info', () => ({
+      isElectron: true,
+      version: (app.getVersion && app.getVersion()) || maintenance.MINITAX_APP_VERSION,
+      schemaVersion: currentSchemaVersion,
+      signingKeyConfigured: maintenance.isProductionSigningConfigured(),
+      dbConnected: Boolean(db),
+      dbError: dbInitError,
+      paths: dirs
+    }));
+
+    ipcMain.handle('minitax:select-folder', async () => {
+      const result = await dialog.showOpenDialog({
+        properties: ['openDirectory', 'createDirectory']
+      });
+      if (result.canceled || !result.filePaths.length) return null;
+      return result.filePaths[0];
+    });
+
+    ipcMain.handle('minitax:load-initial-state', () => {
+      return loadInitialStateFromDb(db, dirs);
+    });
+
+    ipcMain.handle('minitax:save-settings', (_event, partial) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return saveSettingsToDb(db, dirs, partial);
+    });
+
+    ipcMain.handle('minitax:save-customer', (_event, customerInput) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return saveCustomerToDb(db, customerInput);
+    });
+
+    ipcMain.handle('minitax:save-draft-document', (_event, doc) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return saveDraftDocumentToDb(db, doc);
+    });
+
+    ipcMain.handle('minitax:create-document', (_event, { payload, status }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return issueDocumentTransactional(db, payload, status || 'ISSUED');
+    });
+
+    ipcMain.handle('minitax:verify-document', (_event, docId) => {
+      if (!db || !docId) return { exists: false };
+      const row = db
+        .prepare(`SELECT id, document_number, status FROM documents WHERE id = ? LIMIT 1`)
+        .get(docId);
+      if (!row) return { exists: false };
+      return { exists: true, id: row.id, documentNumber: row.document_number, status: row.status };
+    });
+
+    ipcMain.handle('minitax:cancel-document', (_event, { docId, reason }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return cancelDocumentTransactional(db, docId, reason);
+    });
+
+    ipcMain.handle('minitax:save-purchase-vat', (_event, recordInput) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return savePurchaseVatToDb(db, recordInput);
+    });
+
+    ipcMain.handle('minitax:run-integrity-check', () => {
+      if (!db) {
+        return {
+          ok: false,
+          messageTh: dbInitError || 'ไม่สามารถเปิดไฟล์ฐานข้อมูล SQLite ได้',
+          checkedAt: new Date().toISOString()
+        };
+      }
+      return runIntegrityCheckOnDb(db);
+    });
+
+    ipcMain.handle('minitax:reconcile-sequences', () => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return reconcileSequencesOnDb(db);
+    });
+
+    ipcMain.handle('minitax:restore-backup-json', async (_event, jsonContent) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return await restoreFullJsonStateToDb(db, dirs, jsonContent);
+    });
+
+    ipcMain.handle('minitax:clear-all-data', () => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return clearAllDataInDb(db, dirs);
+    });
+
+    ipcMain.handle('minitax:print-document', async (_event, payload) => {
+      try {
+        if (!payload || !payload.htmlContent) {
+          return { ok: false, error: 'ไม่มีเนื้อหาเอกสารสำหรับสั่งพิมพ์' };
+        }
+        const printWin = new BrowserWindow({
+          show: false,
+          webPreferences: { offscreen: false }
+        });
+        await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(payload.htmlContent)}`);
+        const pdfOpts = resolvePrintPdfOptions(payload.printLayout);
+        const outcome = await new Promise((resolve) => {
+          printWin.webContents.print(
+            {
+              silent: false,
+              printBackground: true,
+              landscape: Boolean(pdfOpts.landscape),
+              pageSize: pdfOpts.pageSize
+            },
+            (success, failureReason) => {
+              resolve({
+                ok: Boolean(success),
+                error: success ? undefined : failureReason || 'ยกเลิกการพิมพ์หรือไม่สามารถเชื่อมต่อเครื่องพิมพ์ได้'
+              });
+            }
+          );
+        });
+        if (!printWin.isDestroyed()) {
+          printWin.close();
+        }
+        return outcome;
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    ipcMain.handle('minitax:save-document-pdf', async (_event, payload) => {
+      try {
+        const rel = String(payload.relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!rel || rel.includes('..') || path.isAbsolute(rel)) {
+          return { ok: false, error: 'เส้นทางไฟล์ PDF ไม่ปลอดภัย' };
+        }
+        const targetPath = path.resolve(dirs.root, rel);
+        if (!targetPath.startsWith(path.resolve(dirs.root) + path.sep)) {
+          return { ok: false, error: 'เส้นทางไฟล์ PDF อยู่นอกโฟลเดอร์โปรแกรม' };
+        }
+
+        const targetFolder = path.dirname(targetPath);
+        if (!fs.existsSync(targetFolder)) {
+          fs.mkdirSync(targetFolder, { recursive: true });
+        }
+
+        let returnedBase64;
+        if (payload.htmlContent) {
+          const pdfWin = new BrowserWindow({
+            show: false,
+            webPreferences: { offscreen: true }
+          });
+          await pdfWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(payload.htmlContent)}`);
+          const pdfOpts = resolvePrintPdfOptions(payload.printLayout);
+          const pdfBuffer = await pdfWin.webContents.printToPDF({
+            ...pdfOpts,
+            preferCSSPageSize: true,
+            margins: { top: 0, bottom: 0, left: 0, right: 0 },
+            printBackground: true
+          });
+          fs.writeFileSync(targetPath, pdfBuffer);
+          if (payload.returnPdfBytes) {
+            returnedBase64 = pdfBuffer.toString('base64');
+          }
+          pdfWin.destroy();
+        } else if (payload.pdfBytesBase64) {
+          fs.writeFileSync(targetPath, Buffer.from(payload.pdfBytesBase64, 'base64'));
+        }
+
+        return { ok: true, savedPath: targetPath, pdfBytesBase64: returnedBase64 };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    ipcMain.handle('minitax:run-backup-now', async () => {
+      const now = new Date();
+      const beYear = now.getFullYear() + 543;
+      const stamp = `${beYear}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+        now.getDate()
+      ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
+        now.getMinutes()
+      ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+      const backupDbPath = path.join(dirs.backup, `MiniTax_Backup_${stamp}.db`);
+
+      if (db && typeof db.backup === 'function') {
+        await db.backup(backupDbPath);
+      } else if (fs.existsSync(dirs.dbFile)) {
+        fs.copyFileSync(dirs.dbFile, backupDbPath);
+      } else {
+        throw new Error('ไม่พบฐานข้อมูล SQLite สำหรับสำรองข้อมูล');
+      }
+
+      applyBackupRetentionPolicy(dirs.backup);
+      maintenance.appendMaintenanceLog(dirs.root, 'INFO', 'BACKUP', `สร้างไฟล์สำรอง ${path.basename(backupDbPath)} สำเร็จ`);
+      return { ok: true, backupFilePath: backupDbPath };
+    });
+
+    ipcMain.handle('minitax:verify-update-package', (_event, { filePath, signatureBase64 }) => {
+      return verifyOfflineUpdatePackage(filePath, signatureBase64);
+    });
+
+    ipcMain.handle('minitax:get-health-report', () => {
+      return maintenance.evaluateDesktopHealth(dirs.root, db);
+    });
+
+    ipcMain.handle('minitax:get-rollback-candidates', () => {
+      return maintenance.listRecoverySnapshots(dirs.root, currentSchemaVersion);
+    });
+
+    ipcMain.handle('minitax:check-github-release', async (_event, repoSlug) => {
+      return fetchGithubLatestReleaseJson(repoSlug);
+    });
+
+    ipcMain.handle('minitax:restart-app', () => {
+      try {
+        maintenance.appendMaintenanceLog(dirs.root, 'INFO', 'RESTART', 'ผู้ใช้สั่งรีสตาร์ทเฉพาะโปรแกรม MiniTax');
+        if (dbInstance && typeof dbInstance.close === 'function') {
+          dbInstance.close();
+          dbInstance = null;
+        }
+      } catch {
+        // Ignore close error during restart
+      }
+      app.relaunch();
+      app.exit(0);
+      return { ok: true };
+    });
+
+    mainWindowRef = createMainWindow();
+  });
+
+  app.on('window-all-closed', () => {
+    try {
+      if (dbInstance && typeof dbInstance.close === 'function') {
+        dbInstance.close();
+        dbInstance = null;
+      }
+    } catch {
+      // ignore
+    }
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
   });
 }
 
-ipcMain.handle('minitax:printToPDF', async (_event, options) => {
-  if (!mainWindow) throw new Error('ไม่สามารถสร้างไฟล์ PDF ได้');
-  const pdfBuffer = await mainWindow.webContents.printToPDF({
-    pageSize: 'A4',
-    printBackground: true,
-    landscape: options?.landscape === true,
-  });
-  return pdfBuffer;
-});
-
-ipcMain.handle('minitax:selectDirectory', async () => {
-  const result = await dialog.showOpenDialog(mainWindow, {
-    properties: ['openDirectory', 'createDirectory'],
-  });
-  return result.canceled ? null : result.filePaths[0];
-});
+module.exports = {
+  isTempOrAsarPath,
+  resolvePortableRoot,
+  ensurePortableDirectories,
+  initSqliteDatabase,
+  loadInitialStateFromDb,
+  readSettingsFromDb,
+  saveSettingsToDb,
+  readCustomersFromDb,
+  saveCustomerToDb,
+  readDocumentsFromDb,
+  saveDraftDocumentToDb,
+  issueDocumentTransactional,
+  cancelDocumentTransactional,
+  readPurchaseVatFromDb,
+  savePurchaseVatToDb,
+  runIntegrityCheckOnDb,
+  reconcileSequencesOnDb,
+  restoreFullJsonStateToDb,
+  clearAllDataInDb,
+  applyBackupRetentionPolicy,
+  verifyOfflineUpdatePackage,
+  resolvePrintPdfOptions
+};

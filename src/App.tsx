@@ -1,529 +1,954 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  LayoutDashboard,
+  Home,
   FilePlus2,
   History,
-  FileSpreadsheet,
-  Users,
   BarChart3,
   Settings,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Smartphone,
-  Sun,
-  Moon,
-  Database,
-  Wand2,
+  Store,
+  AlertTriangle
 } from 'lucide-react';
-import { repository } from './repositories/browserRepository';
 import {
   AuditLogRecord,
   BackupHistoryItem,
   Customer,
-  DatabaseProfileInfo,
   FinancialDocument,
+  PrintLayoutMode,
   PurchaseVatRecord,
-  SequenceRecord,
+  RollbackCandidate,
   ShopSettings,
-  UpdateHistoryItem,
+  SystemHealthReport,
+  UpdateHistoryItem
 } from './types/minitax';
+import { DEFAULT_SHOP_SETTINGS, repository } from './repositories/browserRepository';
+import {
+  createElectronRepository,
+  getElectronBridge,
+  isElectronDesktop
+} from './repositories/electronRepository';
+import { evaluateSystemHealth, MINITAX_APP_VERSION, MINITAX_SCHEMA_VERSION } from './utils/maintenance';
 import { DashboardView } from './components/DashboardView';
-import { DocumentIssuanceView } from './components/DocumentIssuanceView';
+import { DocumentIssuanceView, RelatedDocumentMode } from './components/DocumentIssuanceView';
 import { DocumentHistoryView } from './components/DocumentHistoryView';
-import { PurchaseVatView } from './components/PurchaseVatView';
-import { CustomerManagementView } from './components/CustomerManagementView';
 import { ReportsAndTaxView } from './components/ReportsAndTaxView';
 import { SettingsView } from './components/SettingsView';
 import { A4DocumentPreviewModal } from './components/A4DocumentPreviewModal';
 import { FirstTimeSetupWizard } from './components/FirstTimeSetupWizard';
+import {
+  ToastItem,
+  ToastNotificationContainer,
+  ToastVariant
+} from './components/ToastNotification';
+import { UnsavedExitConfirmationDialog } from './components/ConfirmationDialog';
+import { downloadSystemBackupZip } from './utils/exportEngine';
+import {
+  buildBulkPrintableDocumentHtml,
+  buildPrintableDocumentHtml
+} from './utils/printDocumentHtml';
+import { DEFAULT_PRINT_LAYOUT } from './utils/printLayout';
 
-export type PrimaryMenuId =
-  | '01_DASHBOARD'
-  | '02_ISSUE_DOC'
-  | '03_DOC_HISTORY'
-  | '04_PURCHASE_VAT'
-  | '05_CUSTOMERS'
-  | '06_REPORTS_TAX'
-  | '07_SETTINGS';
+export type MainMenuTab =
+  | 'HOME'
+  | 'ISSUE_BILL'
+  | 'HISTORY'
+  | 'REPORTS'
+  | 'SETTINGS';
 
-const PRIMARY_NAVIGATION: Array<{
-  id: PrimaryMenuId;
-  label: string;
-  subtitle: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
-  {
-    id: '01_DASHBOARD',
-    label: '1. ภาพรวมและสถิติ',
-    subtitle: 'Dashboard & VAT Summary',
-    icon: LayoutDashboard,
-  },
-  {
-    id: '02_ISSUE_DOC',
-    label: '2. ออกเอกสารใหม่',
-    subtitle: 'ใบกำกับภาษี / ใบเสร็จรับเงิน',
-    icon: FilePlus2,
-  },
-  {
-    id: '03_DOC_HISTORY',
-    label: '3. ประวัติเอกสาร',
-    subtitle: 'ค้นหาเอกสาร & IMEI ย้อนหลัง',
-    icon: History,
-  },
-  {
-    id: '04_PURCHASE_VAT',
-    label: '4. บันทึกภาษีซื้อ',
-    subtitle: 'บันทึกใบกำกับภาษีซื้อ',
-    icon: FileSpreadsheet,
-  },
-  {
-    id: '05_CUSTOMERS',
-    label: '5. ข้อมูลลูกค้า',
-    subtitle: 'ทะเบียนลูกค้าและประวัติซื้อ',
-    icon: Users,
-  },
-  {
-    id: '06_REPORTS_TAX',
-    label: '6. รายงานและภาษี',
-    subtitle: 'รายงาน 17 แบบ & ชุดส่งบัญชี',
-    icon: BarChart3,
-  },
-  {
-    id: '07_SETTINGS',
-    label: '7. ตั้งค่าโปรแกรม',
-    subtitle: 'ร้านค้า ฐานข้อมูล สำรอง & อัปเดต',
-    icon: Settings,
-  },
-];
+export function App() {
+  const electronMode = isElectronDesktop();
+  const [activeTab, setActiveTab] = useState<MainMenuTab>('HOME');
+  const [isElectronLoading, setIsElectronLoading] = useState<boolean>(electronMode);
+  const [desktopDbError, setDesktopDbError] = useState<string | null>(null);
 
-export default function App() {
-  const [activeMenu, setActiveMenu] = useState<PrimaryMenuId>('01_DASHBOARD');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-
-  const [settings, setSettings] = useState<ShopSettings>(() => repository.getSettings());
-  const [customers, setCustomers] = useState<Customer[]>(() => repository.getCustomers());
-  const [documents, setDocuments] = useState<FinancialDocument[]>(() => repository.getDocuments());
-  const [purchaseVatRecords, setPurchaseVatRecords] = useState<PurchaseVatRecord[]>(() =>
-    repository.getPurchaseVatRecords()
+  const [settings, setSettings] = useState<ShopSettings>(() =>
+    electronMode
+      ? { ...DEFAULT_SHOP_SETTINGS, firstTimeSetupCompleted: true }
+      : repository.getSettings()
   );
-  const [sequences, setSequences] = useState<SequenceRecord[]>(() => repository.getSequences());
-  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>(() => repository.getAuditLogs());
-  const [profiles, setProfiles] = useState<DatabaseProfileInfo[]>(() => repository.getProfiles());
-  const [activeProfile, setActiveProfile] = useState<DatabaseProfileInfo>(() =>
-    repository.getActiveProfile()
+  const [customers, setCustomers] = useState<Customer[]>(() =>
+    electronMode ? [] : repository.getCustomers()
+  );
+  const [documents, setDocuments] = useState<FinancialDocument[]>(() =>
+    electronMode ? [] : repository.getDocuments()
+  );
+  const [purchaseVatRecords, setPurchaseVatRecords] = useState<PurchaseVatRecord[]>(() =>
+    electronMode ? [] : repository.getPurchaseVatRecords()
+  );
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>(() =>
+    electronMode ? [] : repository.getAuditLogs()
   );
   const [backupHistory, setBackupHistory] = useState<BackupHistoryItem[]>(() =>
-    repository.getBackupHistory()
+    electronMode ? [] : repository.getBackupHistory()
   );
   const [updateHistory, setUpdateHistory] = useState<UpdateHistoryItem[]>(() =>
-    repository.getUpdateHistory()
+    electronMode ? [] : repository.getUpdateHistory()
+  );
+  const [rollbackCandidates, setRollbackCandidates] = useState<RollbackCandidate[]>(() =>
+    electronMode ? [] : repository.getRollbackCandidates()
+  );
+  const [healthReport, setHealthReport] = useState<SystemHealthReport>(() =>
+    electronMode
+      ? evaluateSystemHealth({
+          applicationVersion: MINITAX_APP_VERSION,
+          schemaVersion: MINITAX_SCHEMA_VERSION,
+          databaseLocation: 'MiniTax/Data/minitax.db',
+          databaseAccessible: false,
+          integrityOk: true,
+          integrityMessageTh: 'กำลังเชื่อมต่อฐานข้อมูล SQLite...',
+          availableDiskSpaceBytes: null,
+          documents: [],
+          backupHistory: [],
+          autoBackupEnabled: true,
+          pendingRecovery: false,
+          recentErrorsCount: 0,
+          missingPdfCount: 0
+        })
+      : repository.getHealthReport()
   );
 
-  // Modal states
-  const [previewDocState, setPreviewDocState] = useState<{
-    doc: FinancialDocument;
-    copyMode: 'ORIGINAL' | 'COPY';
+  const [previewState, setPreviewState] = useState<{
+    documents: FinancialDocument[];
+    initialLayout?: PrintLayoutMode;
+    initialCopyMode?: 'ORIGINAL' | 'COPY';
   } | null>(null);
-
-  const [showSetupWizard, setShowSetupWizard] = useState<boolean>(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') return false;
-    if (params.get('wizard') === '1') return true;
-    return !repository.getSettings().firstTimeSetupCompleted;
-  });
-
-  // Related document creation context (e.g. Follow-up Receipt or Credit Note)
   const [relationContext, setRelationContext] = useState<{
-    mode: 'FOLLOW_UP_RECEIPT' | 'CREDIT_NOTE' | 'REPLACE_STAX_WITH_TAX';
+    mode: RelatedDocumentMode;
     sourceDocument: FinancialDocument;
   } | null>(null);
 
-  const refreshAllState = () => {
+  // Dirty-form navigation protection state for ISSUE_BILL
+  const [isIssueFormDirty, setIsIssueFormDirty] = useState(false);
+  const [pendingNavTab, setPendingNavTab] = useState<MainMenuTab | null>(null);
+
+  // Toast Notification Queue
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  const dismissToast = useCallback((id: string) => {
+    if (toastTimersRef.current[id]) {
+      clearTimeout(toastTimersRef.current[id]);
+      delete toastTimersRef.current[id];
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const showToast = useCallback(
+    (
+      toast: { variant: ToastVariant; title: string; description?: string },
+      autoCloseMs?: number
+    ): string => {
+      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+
+      const duration =
+        autoCloseMs !== undefined
+          ? autoCloseMs
+          : toast.variant === 'loading'
+          ? 0
+          : toast.variant === 'error'
+          ? 8000
+          : 5500;
+
+      if (duration > 0) {
+        toastTimersRef.current[id] = setTimeout(() => {
+          dismissToast(id);
+        }, duration);
+      }
+      return id;
+    },
+    [dismissToast]
+  );
+
+  const updateToast = useCallback(
+    (
+      id: string,
+      patch: { variant: ToastVariant; title: string; description?: string },
+      autoCloseMs?: number
+    ) => {
+      if (toastTimersRef.current[id]) {
+        clearTimeout(toastTimersRef.current[id]);
+        delete toastTimersRef.current[id];
+      }
+      setToasts((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, ...patch } : t))
+      );
+
+      const duration =
+        autoCloseMs !== undefined
+          ? autoCloseMs
+          : patch.variant === 'loading'
+          ? 0
+          : patch.variant === 'error'
+          ? 8000
+          : 5500;
+
+      if (duration > 0) {
+        toastTimersRef.current[id] = setTimeout(() => {
+          dismissToast(id);
+        }, duration);
+      }
+    },
+    [dismissToast]
+  );
+
+  useEffect(() => {
+    return () => {
+      Object.values(toastTimersRef.current).forEach((timer) => clearTimeout(timer));
+    };
+  }, []);
+
+  // Warn before browser refresh / window close when ISSUE_BILL has unsaved edits
+  useEffect(() => {
+    if (activeTab !== 'ISSUE_BILL' || !isIssueFormDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [activeTab, isIssueFormDirty]);
+
+  const reloadElectronState = useCallback(async () => {
+    const electronRepo = createElectronRepository();
+    const state = await electronRepo.loadInitialState();
+    if (!state) {
+      setDesktopDbError('ไม่สามารถเชื่อมต่อกระบวนการหลักของฐานข้อมูล SQLite ได้');
+      setIsElectronLoading(false);
+      return null;
+    }
+    if (state.dbError) {
+      setDesktopDbError(state.dbError);
+    } else {
+      setDesktopDbError(null);
+    }
+    setSettings(state.settings);
+    setCustomers(state.customers);
+    setDocuments(state.documents);
+    setPurchaseVatRecords(state.purchaseVatRecords);
+    setAuditLogs(state.auditLogs);
+    setBackupHistory(state.backupHistory || []);
+
+    try {
+      const [health, candidates] = await Promise.all([
+        electronRepo.getHealthReport(),
+        electronRepo.getRollbackCandidates()
+      ]);
+      if (health) setHealthReport(health);
+      if (candidates) setRollbackCandidates(candidates);
+    } catch {
+      // ignore optional health refresh failure
+    }
+    setIsElectronLoading(false);
+    return state;
+  }, []);
+
+  const refreshState = () => {
+    if (electronMode) {
+      void reloadElectronState();
+      return;
+    }
     setSettings(repository.getSettings());
     setCustomers(repository.getCustomers());
     setDocuments(repository.getDocuments());
     setPurchaseVatRecords(repository.getPurchaseVatRecords());
-    setSequences(repository.getSequences());
     setAuditLogs(repository.getAuditLogs());
-    setProfiles(repository.getProfiles());
-    setActiveProfile(repository.getActiveProfile());
     setBackupHistory(repository.getBackupHistory());
     setUpdateHistory(repository.getUpdateHistory());
+    setRollbackCandidates(repository.getRollbackCandidates());
+    setHealthReport(repository.getHealthReport());
   };
 
-  // Sync dark mode class on <html>
+  // Load real SQLite state (Electron) or trigger catch-up backup (Browser Preview)
   useEffect(() => {
-    const root = window.document.documentElement;
-    if (settings.theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    if (electronMode) {
+      void (async () => {
+        const state = await reloadElectronState();
+        if (!state || state.dbError) return;
+        const issuedDocs = state.documents.filter((d) => d.status !== 'DRAFT');
+        if (!state.settings.autoBackupEnabled || issuedDocs.length === 0) return;
+
+        const history = state.backupHistory || [];
+        const lastSuccess = history.find((b) => b.status === 'SUCCESS');
+        const needsCatchUp =
+          !lastSuccess ||
+          Date.now() - new Date(lastSuccess.createdAt).getTime() > 24 * 60 * 60 * 1000;
+        if (needsCatchUp) {
+          await createElectronRepository().runBackupNow();
+          await reloadElectronState();
+        }
+      })();
+      return;
     }
-  }, [settings.theme]);
+
+    const currentSettings = repository.getSettings();
+    const docs = repository.getDocuments().filter((d) => d.status !== 'DRAFT');
+    if (!currentSettings.autoBackupEnabled || docs.length === 0) return;
+
+    const history = repository.getBackupHistory();
+    const lastSuccess = history.find((b) => b.status === 'SUCCESS');
+    const needsCatchUp =
+      !lastSuccess ||
+      Date.now() - new Date(lastSuccess.createdAt).getTime() > 24 * 60 * 60 * 1000;
+
+    if (needsCatchUp) {
+      repository.createBackup('CATCH_UP');
+      refreshState();
+    }
+  }, [electronMode, reloadElectronState]);
 
   const handleSaveSettings = (partial: Partial<ShopSettings>) => {
+    if (electronMode) {
+      setSettings((prev) => ({ ...prev, ...partial }));
+      void createElectronRepository()
+        .saveSettings(partial)
+        .then(() => reloadElectronState())
+        .catch((err) => {
+          showToast({
+            variant: 'error',
+            title: 'บันทึกการตั้งค่าลง SQLite ไม่สำเร็จ',
+            description: err instanceof Error ? err.message : undefined
+          });
+        });
+      return;
+    }
     repository.saveSettings(partial);
-    refreshAllState();
+    refreshState();
   };
 
-  const handleToggleTheme = () => {
-    const nextTheme = settings.theme === 'dark' ? 'light' : 'dark';
-    handleSaveSettings({ theme: nextTheme });
+  const handleCompleteFirstTimeSetup = (updated: Partial<ShopSettings>) => {
+    const payload = { ...updated, firstTimeSetupCompleted: true };
+    if (electronMode) {
+      setSettings((prev) => ({ ...prev, ...payload }));
+      void createElectronRepository()
+        .saveSettings(payload)
+        .then(() => reloadElectronState())
+        .catch((err) => {
+          showToast({
+            variant: 'error',
+            title: 'บันทึกการตั้งค่าเริ่มต้นไม่สำเร็จ',
+            description: err instanceof Error ? err.message : undefined
+          });
+        });
+      setActiveTab('HOME');
+      return;
+    }
+    repository.saveSettings(payload);
+    refreshState();
+    setActiveTab('HOME');
   };
 
-  const envMode = repository.getEnvironmentMode();
+  const handleSaveCustomer = (
+    cust: Omit<Customer, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): Customer => {
+    if (electronMode) {
+      const nowIso = new Date().toISOString();
+      const provisionalId = cust.id || `cust-${Date.now()}`;
+      const optimistic: Customer = {
+        ...cust,
+        id: provisionalId,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      setCustomers((prev) => {
+        const idx = prev.findIndex((c) => c.id === provisionalId);
+        if (idx !== -1) {
+          const copy = [...prev];
+          copy[idx] = optimistic;
+          return copy;
+        }
+        return [optimistic, ...prev];
+      });
+      void createElectronRepository()
+        .saveCustomer({ ...cust, id: provisionalId })
+        .then(() => reloadElectronState())
+        .catch((err) => {
+          showToast({
+            variant: 'error',
+            title: 'บันทึกลูกค้าลง SQLite ไม่สำเร็จ',
+            description: err instanceof Error ? err.message : undefined
+          });
+        });
+      return optimistic;
+    }
+
+    const saved = repository.saveCustomer(cust);
+    refreshState();
+    return saved;
+  };
+
+  const handleSaveDraft = (doc: FinancialDocument): FinancialDocument => {
+    if (electronMode) {
+      const nowIso = new Date().toISOString();
+      const draftDoc: FinancialDocument = {
+        ...doc,
+        id: doc.id || `draft-${Date.now()}`,
+        documentNumber:
+          doc.documentNumber && doc.documentNumber.startsWith('DRAFT-')
+            ? doc.documentNumber
+            : `DRAFT-${Date.now().toString().slice(-6)}`,
+        status: 'DRAFT',
+        createdAt: doc.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+      setIsIssueFormDirty(false);
+      void createElectronRepository()
+        .saveDraftDocument(draftDoc)
+        .then(() => reloadElectronState())
+        .catch((err) => {
+          showToast({
+            variant: 'error',
+            title: 'บันทึกฉบับร่างลง SQLite ไม่สำเร็จ',
+            description: err instanceof Error ? err.message : undefined
+          });
+        });
+      return draftDoc;
+    }
+
+    const saved = repository.saveDraftDocument(doc);
+    refreshState();
+    setIsIssueFormDirty(false);
+    return saved;
+  };
+
+  const handleIssueDocument = async (
+    payload: Omit<
+      FinancialDocument,
+      'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'
+    >
+  ): Promise<FinancialDocument> => {
+    if (electronMode) {
+      const electronRepo = createElectronRepository();
+      const sqliteCreated = await electronRepo.createDocument(payload);
+      if (!sqliteCreated || !sqliteCreated.id || !sqliteCreated.documentNumber) {
+        throw new Error('ไม่สามารถบันทึกเอกสารลงฐานข้อมูล SQLite ได้');
+      }
+      const verifiedSqlite = await electronRepo.verifyDocument(sqliteCreated.id);
+      if (!verifiedSqlite?.exists) {
+        throw new Error('ไม่สามารถตรวจสอบความถูกต้องของข้อมูลในฐานข้อมูล SQLite ได้');
+      }
+      await reloadElectronState();
+      return sqliteCreated;
+    }
+
+    const created = repository.issueDocument(payload);
+    refreshState();
+    return created;
+  };
+
+  const handleVerifyDocumentSaved = async (saved: FinancialDocument): Promise<boolean> => {
+    if (electronMode) {
+      const electronRepo = createElectronRepository();
+      const sqliteCheck = await electronRepo.verifyDocument(saved.id);
+      return Boolean(sqliteCheck?.exists);
+    }
+
+    const existsLocal = repository
+      .getDocuments()
+      .some((d) => d.id === saved.id && d.documentNumber === saved.documentNumber);
+    return existsLocal;
+  };
+
+  const handlePrintIssuedDocument = async (
+    doc: FinancialDocument
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const activeLayout = settings.printLayout || DEFAULT_PRINT_LAYOUT;
+    const bridge = getElectronBridge();
+
+    // Desktop Electron real print path via hidden BrowserWindow + webContents.print callback
+    if (bridge?.printDocument) {
+      const htmlContent = buildPrintableDocumentHtml({
+        document: doc,
+        settings,
+        copyMode: 'ORIGINAL',
+        layout: activeLayout
+      });
+      return await bridge.printDocument({ htmlContent, printLayout: activeLayout });
+    }
+
+    // Browser Mode: open preview & ensure dedicated @media print portal mounted cleanly before window.print()
+    setPreviewState({
+      documents: [doc],
+      initialLayout: activeLayout,
+      initialCopyMode: 'ORIGINAL'
+    });
+
+    const waitForPrintPortalReady = async (): Promise<boolean> => {
+      for (let attempt = 0; attempt < 25; attempt++) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const host = document.getElementById('minitax-print-root');
+        if (host && host.querySelector('.minitax-print-sheet')) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const ready = await waitForPrintPortalReady();
+    if (!ready) {
+      return { ok: false, error: 'ไม่สามารถเตรียมหน้าเอกสารสำหรับสั่งพิมพ์ได้' };
+    }
+
+    if (typeof window.print !== 'function') {
+      return { ok: false, error: 'เบราว์เซอร์ไม่รองรับฟังก์ชันการพิมพ์' };
+    }
+
+    try {
+      window.print();
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'ไม่สามารถเปิดหน้าต่างพิมพ์ของระบบได้'
+      };
+    }
+  };
+
+  const handleBulkPrintDocuments = async (
+    selectedDocs: FinancialDocument[],
+    layout: PrintLayoutMode,
+    copyMode: 'ORIGINAL' | 'COPY'
+  ) => {
+    if (selectedDocs.length === 0) return;
+
+    const bridge = getElectronBridge();
+    if (bridge?.printDocument) {
+      const htmlContent = buildBulkPrintableDocumentHtml({
+        documents: selectedDocs,
+        settings,
+        copyMode,
+        layout
+      });
+      const result = await bridge.printDocument({ htmlContent, printLayout: layout });
+      if (!result.ok) {
+        showToast({
+          variant: 'warning',
+          title: 'ไม่สามารถพิมพ์เอกสารที่เลือกได้',
+          description: result.error
+        });
+      } else {
+        showToast({
+          variant: 'success',
+          title: `ส่งคำสั่งพิมพ์ ${selectedDocs.length} เอกสารเรียบร้อยแล้ว`
+        });
+      }
+      return;
+    }
+
+    setPreviewState({
+      documents: selectedDocs,
+      initialLayout: layout,
+      initialCopyMode: copyMode
+    });
+
+    let portalReady = false;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const host = document.getElementById('minitax-print-root');
+      if (host && host.querySelector('.minitax-print-sheet')) {
+        portalReady = true;
+        break;
+      }
+    }
+
+    if (!portalReady) {
+      showToast({
+        variant: 'warning',
+        title: 'ไม่สามารถเตรียมเอกสารสำหรับพิมพ์ได้',
+        description: 'คุณสามารถกดปุ่ม พิมพ์ ในหน้าตัวอย่างเอกสารได้อีกครั้ง'
+      });
+      return;
+    }
+
+    if (typeof window.print !== 'function') {
+      showToast({
+        variant: 'warning',
+        title: 'เบราว์เซอร์ไม่รองรับคำสั่งพิมพ์โดยตรง',
+        description: 'สามารถกดปุ่ม PDF รวมไฟล์ เพื่อนำไปพิมพ์แทนได้'
+      });
+      return;
+    }
+
+    try {
+      window.print();
+      showToast({
+        variant: 'success',
+        title: `เตรียมพิมพ์ ${selectedDocs.length} เอกสารเรียบร้อยแล้ว`
+      });
+    } catch (err) {
+      showToast({
+        variant: 'warning',
+        title: 'ไม่สามารถเปิดหน้าต่างพิมพ์ของระบบได้',
+        description: err instanceof Error ? err.message : undefined
+      });
+    }
+  };
+
+  const handleCancelDocument = (docId: string, reason: string) => {
+    if (electronMode) {
+      void createElectronRepository()
+        .cancelDocument(docId, reason)
+        .then(() => reloadElectronState())
+        .catch((err) => {
+          showToast({
+            variant: 'error',
+            title: 'ยกเลิกเอกสารใน SQLite ไม่สำเร็จ',
+            description: err instanceof Error ? err.message : undefined
+          });
+        });
+      return;
+    }
+    repository.cancelDocument(docId, reason);
+    refreshState();
+  };
+
+  const handleAddPurchaseVat = (
+    record: Omit<PurchaseVatRecord, 'id' | 'createdAt'>
+  ) => {
+    if (electronMode) {
+      void createElectronRepository()
+        .savePurchaseVatRecord(record)
+        .then(() => reloadElectronState())
+        .catch((err) => {
+          showToast({
+            variant: 'error',
+            title: 'บันทึกภาษีซื้อลง SQLite ไม่สำเร็จ',
+            description: err instanceof Error ? err.message : undefined
+          });
+        });
+      return;
+    }
+    repository.savePurchaseVatRecord(record);
+    refreshState();
+  };
+
+  const handleBackupNow = () => {
+    if (electronMode) {
+      void createElectronRepository()
+        .runBackupNow()
+        .then(() => reloadElectronState())
+        .catch((err) => {
+          showToast({
+            variant: 'error',
+            title: 'สำรองข้อมูล SQLite ไม่สำเร็จ',
+            description: err instanceof Error ? err.message : undefined
+          });
+        });
+      return;
+    }
+
+    const backupItem = repository.createBackup('MANUAL');
+    const fullJsonState = repository.exportFullJsonState();
+    refreshState();
+
+    void downloadSystemBackupZip({
+      fileName: backupItem.fileName,
+      manifest: backupItem.manifest,
+      fullJsonState,
+      settings: repository.getSettings(),
+      documents: repository.getDocuments()
+    });
+  };
+
+  const handleRestoreBackupJson = async (jsonContent: string) => {
+    if (electronMode) {
+      await createElectronRepository().restoreBackupJson(jsonContent);
+      await reloadElectronState();
+      return;
+    }
+    repository.importFullJsonState(jsonContent, 'CURRENT');
+    refreshState();
+  };
+
+  const handleRecordUpdateAttempt = (
+    item: Omit<UpdateHistoryItem, 'id' | 'executedAt'>
+  ) => {
+    if (electronMode) {
+      setUpdateHistory((prev) => [
+        { ...item, id: `upd-${Date.now()}`, executedAt: new Date().toISOString() },
+        ...prev
+      ]);
+      return;
+    }
+    repository.recordUpdateAttempt(item);
+    refreshState();
+  };
+
+  const handleRefreshHealth = () => {
+    if (electronMode) {
+      void createElectronRepository()
+        .getHealthReport()
+        .then((electronHealth) => {
+          if (electronHealth) setHealthReport(electronHealth);
+        });
+      return;
+    }
+    setHealthReport(repository.getHealthReport());
+  };
+
+  const handleRestartApp = async (): Promise<string | null> => {
+    if (isElectronDesktop()) {
+      await createElectronRepository().restartApp();
+      return null;
+    }
+    return 'อยู่ในโหมดเบราว์เซอร์พรีวิว (บน Windows Desktop จะปิด SQLite อย่างปลอดภัยแล้วเปิดเฉพาะโปรแกรม MiniTax ใหม่โดยไม่รีสตาร์ทเครื่อง)';
+  };
+
+  const handleCreateRelatedDocument = (
+    refDoc: FinancialDocument,
+    mode: RelatedDocumentMode
+  ) => {
+    setRelationContext({
+      mode,
+      sourceDocument: refDoc
+    });
+    setActiveTab('ISSUE_BILL');
+  };
+
+  const handleSelectNavTab = (targetTab: MainMenuTab) => {
+    if (targetTab === activeTab) return;
+    if (activeTab === 'ISSUE_BILL' && isIssueFormDirty) {
+      setPendingNavTab(targetTab);
+      return;
+    }
+    if (targetTab !== 'ISSUE_BILL') {
+      setRelationContext(null);
+    }
+    setActiveTab(targetTab);
+  };
+
+  // EXACTLY FIVE MAIN MENUS (หน้าหลัก, ออกบิล, ประวัติ, รายงาน, ตั้งค่า)
+  const navItems: {
+    id: MainMenuTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }[] = [
+    { id: 'HOME', label: 'หน้าหลัก', icon: Home },
+    { id: 'ISSUE_BILL', label: 'ออกบิล', icon: FilePlus2 },
+    { id: 'HISTORY', label: 'ประวัติ', icon: History },
+    { id: 'REPORTS', label: 'รายงาน', icon: BarChart3 },
+    { id: 'SETTINGS', label: 'ตั้งค่า', icon: Settings }
+  ];
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Left Desktop Navigation Sidebar ( exactement 7 primary menus ) */}
-      <aside
-        aria-label="เมนูหลักของโปรแกรม"
-        className={`no-print flex flex-col justify-between bg-slate-900 text-slate-100 border-r border-slate-800 shrink-0 transition-all ${
-          sidebarCollapsed ? 'w-20' : 'w-68'
-        }`}
-      >
-        <div>
-          {/* Brand Header */}
-          <div className="flex items-center justify-between px-4 py-4 border-b border-slate-800">
-            <div className="flex items-center gap-2.5 overflow-hidden">
-              <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center shrink-0">
-                <Smartphone className="w-5 h-5 text-white" />
-              </div>
-              {!sidebarCollapsed && (
-                <div className="truncate">
-                  <div className="text-sm font-bold tracking-tight text-white">MiniTax Lite</div>
-                  <div className="text-[11px] text-slate-400 truncate">
-                    V1.0 — Mobile Shop Edition
-                  </div>
-                </div>
-              )}
-            </div>
+    <div
+      id="minitax-app-shell"
+      className={`min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row font-sans ${
+        previewState ? 'has-active-print-doc' : ''
+      }`}
+    >
+      {/* First-Time 3-Step Setup Wizard */}
+      {!isElectronLoading && !desktopDbError && !settings.firstTimeSetupCompleted && (
+        <FirstTimeSetupWizard
+          initialSettings={settings}
+          onComplete={handleCompleteFirstTimeSetup}
+        />
+      )}
 
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed((c) => !c)}
-              aria-label={sidebarCollapsed ? 'ขยายแถบเมนูด้านข้าง' : 'ย่อแถบเมนูด้านข้าง'}
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg"
-            >
-              {sidebarCollapsed ? (
-                <PanelLeftOpen className="w-4 h-4" />
-              ) : (
-                <PanelLeftClose className="w-4 h-4" />
-              )}
-            </button>
+      {/* Shared Toast Notifications */}
+      <ToastNotificationContainer toasts={toasts} onDismiss={dismissToast} />
+
+      {/* Unsaved Changes Exit Guard when leaving ISSUE_BILL */}
+      <UnsavedExitConfirmationDialog
+        open={pendingNavTab !== null}
+        onStay={() => setPendingNavTab(null)}
+        onLeaveWithoutSaving={() => {
+          const target = pendingNavTab;
+          setPendingNavTab(null);
+          setIsIssueFormDirty(false);
+          if (target && target !== 'ISSUE_BILL') {
+            setRelationContext(null);
+          }
+          if (target) {
+            setActiveTab(target);
+          }
+        }}
+      />
+
+      {/* Clean Left Sidebar Navigation (5 Main Menus Only) */}
+      <aside className="w-full md:w-56 bg-white border-b md:border-b-0 md:border-r border-slate-200 shrink-0 flex flex-col justify-between no-print">
+        <div>
+          <div className="p-4 border-b border-slate-200 flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white shrink-0">
+              <Store className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-bold text-sm text-slate-900 truncate">
+                {settings.shopName || 'MiniTax Lite'}
+              </div>
+              <div className="text-xs text-slate-500 truncate">
+                โปรแกรมออกใบกำกับภาษี
+              </div>
+            </div>
           </div>
 
-          {/* Active Database Profile Indicator */}
-          {!sidebarCollapsed && (
-            <div className="px-4 py-3 bg-slate-950/60 border-b border-slate-800/80 text-xs">
-              <div className="flex items-center gap-1.5 text-slate-400">
-                <Database className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                <span className="truncate">โปรไฟล์: {activeProfile.name}</span>
-              </div>
-              <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
-                {activeProfile.dbFilename} · Schema v{activeProfile.schemaVersion}
-              </div>
-            </div>
-          )}
-
-          {/* 7 Primary Navigation Items */}
-          <nav className="p-2.5 space-y-1">
-            {PRIMARY_NAVIGATION.map((item) => {
+          <nav className="p-3 space-y-1 flex md:flex-col overflow-x-auto">
+            {navItems.map((item) => {
               const Icon = item.icon;
-              const isActive = activeMenu === item.id;
+              const isActive = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveMenu(item.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
+                  onClick={() => handleSelectNavTab(item.id)}
+                  className={`flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap md:w-full ${
                     isActive
-                      ? 'bg-blue-600 text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
-                  <Icon className="w-5 h-5 shrink-0" />
-                  {!sidebarCollapsed && (
-                    <div className="truncate">
-                      <div className="text-xs leading-tight truncate">{item.label}</div>
-                      <div
-                        className={`text-[10px] truncate ${
-                          isActive ? 'text-blue-100' : 'text-slate-400'
-                        }`}
-                      >
-                        {item.subtitle}
-                      </div>
-                    </div>
-                  )}
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      isActive ? 'text-white' : 'text-slate-500'
+                    }`}
+                  />
+                  <span>{item.label}</span>
                 </button>
               );
             })}
           </nav>
         </div>
 
-        {/* Sidebar Footer */}
-        <div className="p-3 border-t border-slate-800 text-[11px] text-slate-400 space-y-2">
-          {!sidebarCollapsed && (
-            <>
-              <button
-                type="button"
-                onClick={() => setShowSetupWizard(true)}
-                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg font-medium transition-colors"
-              >
-                <Wand2 className="w-3.5 h-3.5 text-blue-400" />
-                ตั้งค่าร้านค้า 7 ขั้นตอน
-              </button>
-              <div className="text-center text-[10px] text-slate-500">
-                MiniTax Lite V1.0 — Mobile Shop Edition
-              </div>
-            </>
-          )}
+        <div className="hidden md:block p-4 border-t border-slate-100 text-xs text-slate-400">
+          <div>MiniTax Lite V1.1</div>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar Contract */}
-        <header className="no-print flex items-center justify-between gap-8 px-6 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-              {settings.shopName}
-            </span>
-            <span className="text-xs text-slate-400" aria-hidden="true">
-              ·
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono whitespace-nowrap">
-              เลขผู้เสียภาษี: {settings.taxId}
-            </span>
-            <span className="text-xs text-slate-400" aria-hidden="true">
-              ·
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-              { envMode === 'DEVELOPMENT_BROWSER'
-                ? 'โหมดตัวอย่างบนเบราว์เซอร์ (Development Preview • LocalStorage Adapter)'
-                : 'Windows Desktop Production (SQLite: minitax.db)' }
-            </span>
+        {desktopDbError && (
+          <div
+            role="alert"
+            className="mx-4 mt-4 md:mx-6 md:mt-6 p-4 bg-rose-50 border border-rose-300 text-rose-900 rounded-xl flex items-start gap-3 no-print"
+          >
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="text-sm space-y-1">
+              <div className="font-bold">ไม่สามารถเชื่อมต่อฐานข้อมูล SQLite ของระบบได้</div>
+              <p className="text-xs text-rose-800">
+                {desktopDbError} — ระบบไม่สลับไปใช้ข้อมูลชั่วคราวเพื่อป้องกันข้อมูลร้านค้าสูญหาย กรุณาตรวจสอบสิทธิ์โฟลเดอร์ Data\ หรือเรียกใช้ Check_MiniTax.bat
+              </p>
+            </div>
           </div>
+        )}
 
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleTheme}
-              aria-label={
-                settings.theme === 'dark' ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
-            >
-              {settings.theme === 'dark' ? (
-                <>
-                  <Sun className="w-3.5 h-3.5 text-amber-400" />
-                  โหมดสว่าง
-                </>
-              ) : (
-                <>
-                  <Moon className="w-3.5 h-3.5 text-slate-600" />
-                  โหมดมืด
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setRelationContext(null);
-                setActiveMenu('02_ISSUE_DOC');
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <FilePlus2 className="w-3.5 h-3.5" />
-              ออกเอกสารใหม่
-            </button>
-          </div>
-        </header>
-
-        {/* Main Workspace Canvas */}
-        <main className="flex-1 p-6 max-w-7xl w-full mx-auto">
-          {activeMenu === '01_DASHBOARD' && (
+        <main className="flex-1 p-4 md:p-6 overflow-y-auto">
+          {activeTab === 'HOME' && (
             <DashboardView
               settings={settings}
               documents={documents}
-              purchaseVatRecords={purchaseVatRecords}
-              customers={customers}
+              backupHistory={backupHistory}
               onNavigateToIssueDoc={() => {
                 setRelationContext(null);
-                setActiveMenu('02_ISSUE_DOC');
+                setActiveTab('ISSUE_BILL');
               }}
-              onSelectDocumentForPreview={(doc) =>
-                setPreviewDocState({ doc, copyMode: 'ORIGINAL' })
-              }
+              onNavigateToHistory={() => setActiveTab('HISTORY')}
+              onNavigateToReports={() => setActiveTab('REPORTS')}
+              onNavigateToBackupSettings={() => setActiveTab('SETTINGS')}
+              onSelectDocumentForPreview={(doc) => setPreviewState({ documents: [doc] })}
             />
           )}
 
-          {activeMenu === '02_ISSUE_DOC' && (
+          {activeTab === 'ISSUE_BILL' && (
             <DocumentIssuanceView
               settings={settings}
               customers={customers}
               existingDocuments={documents}
               initialRelationContext={relationContext}
               onClearRelationContext={() => setRelationContext(null)}
-              onSaveCustomer={(c) => {
-                const saved = repository.saveCustomer(c);
-                refreshAllState();
-                return saved;
-              }}
-              onSaveDraft={(d) => {
-                const saved = repository.saveDraftDocument(d);
-                refreshAllState();
-                return saved;
-              }}
-              onIssueDocument={(docPayload, openPrintAfter) => {
-                const issued = repository.issueDocument(docPayload);
-                refreshAllState();
-                if (openPrintAfter) {
-                  setPreviewDocState({ doc: issued, copyMode: 'ORIGINAL' });
-                }
-                return issued;
-              }}
-              onPreviewDocument={(doc) =>
-                setPreviewDocState({ doc, copyMode: 'ORIGINAL' })
-              }
+              onSaveCustomer={handleSaveCustomer}
+              onSaveDraft={handleSaveDraft}
+              onIssueDocument={handleIssueDocument}
+              onVerifyDocumentSaved={handleVerifyDocumentSaved}
+              onPrintDocument={handlePrintIssuedDocument}
+              onPreviewDocument={(doc) => setPreviewState({ documents: [doc] })}
+              onDirtyChange={setIsIssueFormDirty}
+              onShowToast={showToast}
+              onUpdateToast={updateToast}
+              onDismissToast={dismissToast}
             />
           )}
 
-          {activeMenu === '03_DOC_HISTORY' && (
+          {activeTab === 'HISTORY' && (
             <DocumentHistoryView
-              settings={settings}
               documents={documents}
-              auditLogs={auditLogs}
-              onPreviewDocument={(doc, copyMode = 'ORIGINAL') =>
-                setPreviewDocState({ doc, copyMode })
-              }
-              onCancelDocument={(docId, reason) => {
-                repository.cancelDocument(docId, reason);
-                refreshAllState();
-              }}
-              onCreateRelatedDocument={(mode, sourceDocument) => {
-                setRelationContext({ mode, sourceDocument });
-                setActiveMenu('02_ISSUE_DOC');
-              }}
-            />
-          )}
-
-          {activeMenu === '04_PURCHASE_VAT' && (
-            <PurchaseVatView
               settings={settings}
-              records={purchaseVatRecords}
-              onSaveRecord={(rec) => {
-                const saved = repository.savePurchaseVatRecord(rec);
-                refreshAllState();
-                return saved;
-              }}
+              onViewDocument={(doc) => setPreviewState({ documents: [doc] })}
+              onBulkPrintDocuments={handleBulkPrintDocuments}
+              onCreateRelatedDocument={handleCreateRelatedDocument}
+              onCancelDocument={handleCancelDocument}
+              onNotifyToast={showToast}
             />
           )}
 
-          {activeMenu === '05_CUSTOMERS' && (
-            <CustomerManagementView
-              customers={customers}
-              documents={documents}
-              onSaveCustomer={(cust) => {
-                const saved = repository.saveCustomer(cust);
-                refreshAllState();
-                return saved;
-              }}
-              onPreviewDocument={(doc) =>
-                setPreviewDocState({ doc, copyMode: 'ORIGINAL' })
-              }
-            />
-          )}
-
-          {activeMenu === '06_REPORTS_TAX' && (
+          {activeTab === 'REPORTS' && (
             <ReportsAndTaxView
-              settings={settings}
               documents={documents}
               purchaseVatRecords={purchaseVatRecords}
+              settings={settings}
+              onAddPurchaseVat={handleAddPurchaseVat}
+              onViewDocument={(doc) => setPreviewState({ documents: [doc] })}
             />
           )}
 
-          {activeMenu === '07_SETTINGS' && (
+          {activeTab === 'SETTINGS' && (
             <SettingsView
               settings={settings}
-              profiles={profiles}
-              activeProfile={activeProfile}
-              sequences={sequences}
+              documents={documents}
+              customers={customers}
+              purchaseVatRecords={purchaseVatRecords}
+              auditLogs={auditLogs}
               backupHistory={backupHistory}
               updateHistory={updateHistory}
+              rollbackCandidates={rollbackCandidates}
+              healthReport={healthReport}
               onSaveSettings={handleSaveSettings}
-              onSwitchProfile={(profileId) => {
-                repository.switchProfile(profileId);
-                refreshAllState();
+              onBackupNow={handleBackupNow}
+              onRestoreBackupJson={handleRestoreBackupJson}
+              onRecordUpdateAttempt={handleRecordUpdateAttempt}
+              onRunIntegrityCheck={async () => {
+                if (electronMode) {
+                  const res = await createElectronRepository().runIntegrityCheck();
+                  await reloadElectronState();
+                  return res;
+                }
+                return repository.runIntegrityCheck();
               }}
-              onCreateProfile={(name, shopName) => {
-                repository.createProfile(name, shopName);
-                refreshAllState();
-              }}
-              onRunIntegrityCheck={() => {
-                const res = repository.runIntegrityCheck();
-                refreshAllState();
-                return res;
-              }}
-              onReconcileSequences={() => {
+              onReconcileSequences={async () => {
+                if (electronMode) {
+                  await createElectronRepository().reconcileSequences();
+                  await reloadElectronState();
+                  return;
+                }
                 repository.reconcileSequences();
-                refreshAllState();
               }}
-              onCreateBackup={(trigger, protect) => {
-                const item = repository.createBackup(trigger, protect);
-                refreshAllState();
-                return item;
+              onRefreshHealth={handleRefreshHealth}
+              onRestartApp={handleRestartApp}
+              onClearAllData={async () => {
+                if (electronMode) {
+                  await createElectronRepository().clearAllData();
+                  await reloadElectronState();
+                  return;
+                }
+                repository.clearAllData();
+                refreshState();
               }}
-              onToggleBackupProtection={(id) => {
-                repository.toggleBackupProtection(id);
-                refreshAllState();
-              }}
-              onExportFullJsonState={() => repository.exportFullJsonState()}
-              onImportFullJsonState={(json, mode, newName) => {
-                repository.importFullJsonState(json, mode, newName);
-                refreshAllState();
-              }}
-              onRecordUpdateAttempt={(item) => {
-                repository.recordUpdateAttempt(item);
-                refreshAllState();
-              }}
-              onOpenSetupWizard={() => setShowSetupWizard(true)}
             />
           )}
         </main>
-
-        {/* Quiet Application Footer */}
-        <footer className="no-print px-6 py-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
-          <span>MiniTax Lite V1.0 — Mobile Shop Edition</span>
-          <span>
-            ระบบออกใบกำกับภาษีและจัดการภาษีสำหรับร้านโทรศัพท์มือถือ · ฐานข้อมูล:{' '}
-            {activeProfile.dbPath}
-          </span>
-        </footer>
       </div>
 
-      {/* First-Time Setup Wizard Modal */}
-      {showSetupWizard && (
-        <FirstTimeSetupWizard
-          initialSettings={settings}
-          onComplete={(updated) => {
-            handleSaveSettings(updated);
-            setShowSetupWizard(false);
-          }}
-          onClose={() => setShowSetupWizard(false)}
-        />
-      )}
-
-      {/* A4 Document Print & Preview Modal */}
-      {previewDocState && (
+      {/* Print / PDF Preview Modal (Single or Bulk Documents) */}
+      {previewState && (
         <A4DocumentPreviewModal
-          document={previewDocState.doc}
+          documents={previewState.documents}
           settings={settings}
-          initialCopyMode={previewDocState.copyMode}
-          onClose={() => setPreviewDocState(null)}
+          initialLayout={previewState.initialLayout}
+          initialCopyMode={previewState.initialCopyMode}
+          onClose={() => setPreviewState(null)}
+          onNotifyToast={showToast}
         />
       )}
     </div>
   );
 }
+
+export default App;

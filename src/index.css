@@ -17,29 +17,75 @@
   }
 }
 
+#minitax-print-root {
+  display: none;
+}
+
 @media print {
+  html,
   body {
     background: #ffffff !important;
-    color: #000000 !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
-  .no-print {
+
+  .no-print,
+  #minitax-app-shell.has-active-print-doc {
     display: none !important;
   }
-  .print-only {
+
+  .print-only,
+  #minitax-print-root {
     display: block !important;
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
   }
+
+  .minitax-print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    outline: none !important;
+    --tw-ring-shadow: 0 0 #0000 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    max-height: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .minitax-print-sheet + .minitax-print-sheet {
+    break-before: page;
+    page-break-before: always;
+  }
+
   .a4-page {
     box-shadow: none !important;
     border: none !important;
     margin: 0 !important;
-    padding: 12mm !important;
-    width: 210mm !important;
-    min-height: 297mm !important;
+    overflow: visible !important;
   }
+
   thead {
     display: table-header-group;
   }
+
   tr {
+    break-inside: avoid;
     page-break-inside: avoid;
   }
 }

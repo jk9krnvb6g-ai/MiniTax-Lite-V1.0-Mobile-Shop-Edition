@@ -8,8 +8,10 @@ import {
   FinancialDocument,
   IMiniTaxRepository,
   PurchaseVatRecord,
+  RollbackCandidate,
   SequenceRecord,
   ShopSettings,
+  SystemHealthReport,
   UpdateHistoryItem,
 } from '../types/minitax';
 import {
@@ -20,22 +22,34 @@ import {
   getNumberingPeriodKey,
   reconcileSequencesWithDocuments,
 } from '../utils/finance';
+import {
+  buildRollbackCandidatesFromHistory,
+  DEFAULT_TRUSTED_UPDATE_REPO,
+  evaluateSystemHealth,
+  MINITAX_APP_VERSION,
+  MINITAX_SCHEMA_VERSION,
+} from '../utils/maintenance';
+import {
+  DEFAULT_PRINT_LAYOUT,
+  PRINT_LAYOUT_SPECS,
+  resolveUpgradePrintLayout,
+} from '../utils/printLayout';
 
-const STORAGE_PREFIX = 'MINITAX_V1_DEV_';
+const STORAGE_PREFIX = 'MINITAX_V1_CLEAN_';
 const ACTIVE_PROFILE_KEY = `${STORAGE_PREFIX}ACTIVE_PROFILE_ID`;
 const PROFILES_LIST_KEY = `${STORAGE_PREFIX}PROFILES_LIST`;
 
 export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
-  shopName: 'สยามโมบาย เซ็นเตอร์ (ข้อมูลจำลองสำหรับโหมดตัวอย่าง)',
-  legalName: 'บริษัท สยามโมบาย เซ็นเตอร์ จำกัด (สาธิต)',
-  address: '128/45 ถนนพญาไท แขวงทุ่งพญาไท เขตราชเทวี กรุงเทพมหานคร 10400',
-  taxId: '0105564009876',
+  shopName: 'ร้านค้าของคุณ',
+  legalName: '',
+  address: '',
+  taxId: '',
   branchType: 'HEAD_OFFICE',
   branchCode: '00000',
-  phone: '02-000-1234',
-  email: 'demo@siammobile-minitax.local',
+  phone: '',
+  email: '',
   isVatRegistered: true,
-  vatEffectiveDate: '2022-01-01',
+  vatEffectiveDate: '2026-01-01',
   defaultVatRate: 7,
   defaultPricingMode: 'INCLUSIVE',
   canIssueAbbreviatedTaxInvoice: true,
@@ -50,26 +64,28 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
     CN: 'CN',
     DN: 'DN',
   },
-  dataDirectory: 'MiniTax/UserData/Profiles/Default',
+  dataDirectory: 'MiniTax/Data',
   backupDirectory: 'MiniTax/Backup',
   backupDestinationType: 'EXTERNAL_HDD',
   autoBackupEnabled: true,
   autoBackupFrequency: 'DAILY',
   autoBackupTime: '18:00',
   backupOnExit: true,
-  retentionDailyDays: 30,
-  retentionWeeklyWeeks: 12,
+  retentionDailyDays: 14,
+  retentionWeeklyWeeks: 8,
   retentionMonthlyMonths: 12,
   encryptBackups: false,
   paperSize: 'A4',
   orientation: 'PORTRAIT',
+  printLayout: DEFAULT_PRINT_LAYOUT,
   defaultCopies: 2,
-  printerName: 'เครื่องพิมพ์เลเซอร์ A4 มาตรฐาน (จำลอง)',
+  printerName: 'เครื่องพิมพ์เลเซอร์ A4 มาตรฐาน',
   showLogoOnDocument: true,
   showSignatureBlocks: true,
   showImeiOnDocument: true,
   templateFooterNote:
-    'เอกสารนี้จัดทำโดยระบบ MiniTax Lite V1.0 — กรุณาตรวจสอบสินค้าและหมายเลขเครื่อง (IMEI / Serial) ก่อนออกจากร้าน',
+    'เอกสารนี้จัดทำโดยระบบ MiniTax Lite V1.1 — กรุณาตรวจสอบสินค้าและหมายเลขเครื่อง (IMEI / Serial) ก่อนออกจากร้าน',
+  trustedUpdateRepo: DEFAULT_TRUSTED_UPDATE_REPO,
   theme: 'light',
   firstTimeSetupCompleted: true,
 };
@@ -273,7 +289,7 @@ function buildSyntheticDocument(params: {
         ? Math.abs(params.correctedAmountSatang - params.originalAmountSatang)
         : undefined,
     notes: params.notes,
-    templateVersion: '1.0.0',
+    templateVersion: MINITAX_APP_VERSION,
     archivedPdfPath: `Documents/${Number(params.issueDate.slice(0, 4)) + 543}/${params.issueDate.slice(5, 7)}/${params.documentNumber}.pdf`,
     createdAt: `${params.issueDate}T10:30:00Z`,
     updatedAt: `${params.issueDate}T10:30:00Z`,
@@ -676,8 +692,8 @@ const INITIAL_SEQUENCES: SequenceRecord[] = [
     periodKey: '2569',
     prefix: 'TAX',
     scope: '',
-    currentSequence: 1,
-    updatedAt: '2026-11-05T10:30:00Z',
+    currentSequence: 0,
+    updatedAt: '2026-01-01T00:00:00Z',
   },
   {
     id: 'seq-stax-2569',
@@ -685,8 +701,8 @@ const INITIAL_SEQUENCES: SequenceRecord[] = [
     periodKey: '2569',
     prefix: 'STAX',
     scope: '',
-    currentSequence: 1,
-    updatedAt: '2026-11-18T10:30:00Z',
+    currentSequence: 0,
+    updatedAt: '2026-01-01T00:00:00Z',
   },
   {
     id: 'seq-rec-2569',
@@ -694,8 +710,8 @@ const INITIAL_SEQUENCES: SequenceRecord[] = [
     periodKey: '2569',
     prefix: 'REC',
     scope: '',
-    currentSequence: 1,
-    updatedAt: '2026-11-15T10:30:00Z',
+    currentSequence: 0,
+    updatedAt: '2026-01-01T00:00:00Z',
   },
   {
     id: 'seq-tr-2569',
@@ -703,8 +719,8 @@ const INITIAL_SEQUENCES: SequenceRecord[] = [
     periodKey: '2569',
     prefix: 'TR',
     scope: '',
-    currentSequence: 2,
-    updatedAt: '2026-11-26T10:30:00Z',
+    currentSequence: 0,
+    updatedAt: '2026-01-01T00:00:00Z',
   },
   {
     id: 'seq-cn-2569',
@@ -712,8 +728,8 @@ const INITIAL_SEQUENCES: SequenceRecord[] = [
     periodKey: '2569',
     prefix: 'CN',
     scope: '',
-    currentSequence: 1,
-    updatedAt: '2026-11-20T10:30:00Z',
+    currentSequence: 0,
+    updatedAt: '2026-01-01T00:00:00Z',
   },
   {
     id: 'seq-dn-2569',
@@ -722,7 +738,7 @@ const INITIAL_SEQUENCES: SequenceRecord[] = [
     prefix: 'DN',
     scope: '',
     currentSequence: 0,
-    updatedAt: '2026-11-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
   },
 ];
 
@@ -739,6 +755,13 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
   }
 
   private ensureInitialized() {
+    // Also clean up any legacy demo keys from previous sessions
+    Object.keys(localStorage).forEach((k) => {
+      if (k.startsWith('MINITAX_V1_DEV_')) {
+        localStorage.removeItem(k);
+      }
+    });
+
     const rawProfiles = localStorage.getItem(PROFILES_LIST_KEY);
     if (!rawProfiles) {
       localStorage.setItem(
@@ -755,71 +778,12 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
 
     if (!localStorage.getItem(this.key('SETTINGS', 'Default'))) {
       localStorage.setItem(this.key('SETTINGS', 'Default'), JSON.stringify(DEFAULT_SHOP_SETTINGS));
-      localStorage.setItem(this.key('CUSTOMERS', 'Default'), JSON.stringify(SYNTHETIC_CUSTOMERS));
-      const initialDocs = buildInitialSyntheticDocuments();
-      localStorage.setItem(this.key('DOCUMENTS', 'Default'), JSON.stringify(initialDocs));
-      localStorage.setItem(
-        this.key('PURCHASE_VAT', 'Default'),
-        JSON.stringify(SYNTHETIC_PURCHASE_VAT)
-      );
+      localStorage.setItem(this.key('CUSTOMERS', 'Default'), JSON.stringify([]));
+      localStorage.setItem(this.key('DOCUMENTS', 'Default'), JSON.stringify([]));
+      localStorage.setItem(this.key('PURCHASE_VAT', 'Default'), JSON.stringify([]));
       localStorage.setItem(this.key('SEQUENCES', 'Default'), JSON.stringify(INITIAL_SEQUENCES));
-      const initialAudit: AuditLogRecord[] = [
-        {
-          id: 'audit-init-1',
-          action: 'INITIALIZE_DATABASE',
-          entityType: 'DATABASE',
-          entityId: 'minitax.db',
-          timestamp: '2026-11-01T08:00:00Z',
-          details: 'เตรียมฐานข้อมูลเริ่มต้น Schema v1 และเปิดใช้งาน Foreign Keys เรียบร้อยแล้ว',
-        },
-      ];
-      localStorage.setItem(this.key('AUDIT_LOGS', 'Default'), JSON.stringify(initialAudit));
-
-      // Create an initial verified backup history record
-      const initialManifest: BackupManifest = {
-        backupFormatVersion: '1.0',
-        applicationVersion: '1.0.0',
-        databaseSchemaVersion: 1,
-        databaseUuid: 'db-uuid-default-minitax-v1',
-        profileId: 'Default',
-        shopName: DEFAULT_SHOP_SETTINGS.shopName,
-        createdAt: '2026-11-25T18:00:00Z',
-        documentCount: initialDocs.length,
-        customerCount: SYNTHETIC_CUSTOMERS.length,
-        purchaseVatCount: SYNTHETIC_PURCHASE_VAT.length,
-        files: [
-          {
-            path: 'Data/minitax.db',
-            checksum: computeDeterministicChecksum('minitax.db-snapshot-25691125'),
-            sizeBytes: 491520,
-          },
-          {
-            path: 'config.json',
-            checksum: computeDeterministicChecksum(JSON.stringify(DEFAULT_SHOP_SETTINGS)),
-            sizeBytes: 2048,
-          },
-        ],
-      };
-
-      const initialBackups: BackupHistoryItem[] = [
-        {
-          id: 'bk-25691125-180000',
-          fileName: 'MiniTax_Backup_2569-11-25_180000.zip',
-          destinationPath: 'MiniTax/Backup/MiniTax_Backup_2569-11-25_180000.zip',
-          destinationType: 'EXTERNAL_HDD',
-          createdAt: '2026-11-25T18:00:00Z',
-          sizeBytes: 518400,
-          status: 'SUCCESS',
-          triggerType: 'SCHEDULED_DAILY',
-          verified: true,
-          isProtected: true,
-          isEncrypted: false,
-          documentCount: initialDocs.length,
-          customerCount: SYNTHETIC_CUSTOMERS.length,
-          manifest: initialManifest,
-        },
-      ];
-      localStorage.setItem(this.key('BACKUPS', 'Default'), JSON.stringify(initialBackups));
+      localStorage.setItem(this.key('AUDIT_LOGS', 'Default'), JSON.stringify([]));
+      localStorage.setItem(this.key('BACKUPS', 'Default'), JSON.stringify([]));
       localStorage.setItem(this.key('UPDATES', 'Default'), JSON.stringify([]));
     }
   }
@@ -827,6 +791,14 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
   getEnvironmentMode(): 'DEVELOPMENT_BROWSER' | 'PRODUCTION_ELECTRON' {
     const win = window as unknown as { minitaxElectronAPI?: unknown };
     return win.minitaxElectronAPI ? 'PRODUCTION_ELECTRON' : 'DEVELOPMENT_BROWSER';
+  }
+
+  getApplicationVersion(): string {
+    return MINITAX_APP_VERSION;
+  }
+
+  getSchemaVersion(): number {
+    return MINITAX_SCHEMA_VERSION;
   }
 
   private logAudit(
@@ -851,7 +823,14 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
     const raw = localStorage.getItem(this.key('SETTINGS'));
     if (!raw) return { ...DEFAULT_SHOP_SETTINGS };
     try {
-      return { ...DEFAULT_SHOP_SETTINGS, ...JSON.parse(raw) };
+      const parsed = JSON.parse(raw) as Partial<ShopSettings>;
+      const resolved = resolveUpgradePrintLayout(parsed);
+      return {
+        ...DEFAULT_SHOP_SETTINGS,
+        ...parsed,
+        ...resolved,
+        trustedUpdateRepo: parsed.trustedUpdateRepo || DEFAULT_TRUSTED_UPDATE_REPO,
+      };
     } catch {
       return { ...DEFAULT_SHOP_SETTINGS };
     }
@@ -859,7 +838,15 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
 
   saveSettings(partial: Partial<ShopSettings>): ShopSettings {
     const current = this.getSettings();
-    const updated: ShopSettings = { ...current, ...partial };
+    const nextLayout = partial.printLayout || current.printLayout;
+    const spec = PRINT_LAYOUT_SPECS[nextLayout];
+    const updated: ShopSettings = {
+      ...current,
+      ...partial,
+      printLayout: nextLayout,
+      paperSize: partial.printLayout ? spec.pageSize : partial.paperSize || current.paperSize,
+      orientation: partial.printLayout ? spec.orientation : partial.orientation || current.orientation,
+    };
     localStorage.setItem(this.key('SETTINGS'), JSON.stringify(updated));
 
     // Also update profile shopName
@@ -951,6 +938,10 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
   saveDraftDocument(doc: FinancialDocument): FinancialDocument {
     const docs = this.getDocuments();
     const now = new Date().toISOString();
+    const normalizedContract =
+      typeof doc.contractNumber === 'string' && doc.contractNumber.trim() !== ''
+        ? doc.contractNumber.trim()
+        : null;
     const draftNumber =
       doc.documentNumber && doc.documentNumber.startsWith('DRAFT-')
         ? doc.documentNumber
@@ -959,6 +950,7 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
       ...doc,
       id: doc.id || `draft-${Date.now()}`,
       documentNumber: draftNumber,
+      contractNumber: normalizedContract,
       status: 'DRAFT',
       updatedAt: now,
       createdAt: doc.createdAt || now,
@@ -1054,6 +1046,10 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
     const now = new Date().toISOString();
     const beYear = Number(docInput.issueDate.slice(0, 4)) + 543;
     const monthPart = docInput.issueDate.slice(5, 7);
+    const normalizedContract =
+      typeof docInput.contractNumber === 'string' && docInput.contractNumber.trim() !== ''
+        ? docInput.contractNumber.trim()
+        : null;
 
     const issuedDoc: FinancialDocument = {
       ...docInput,
@@ -1062,6 +1058,7 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
           ? docInput.id
           : `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       documentNumber: candidateDocNumber,
+      contractNumber: normalizedContract,
       status: 'ISSUED',
       archivedPdfPath: `Documents/${beYear}/${monthPart}/${candidateDocNumber}.pdf`,
       createdAt: now,
@@ -1296,8 +1293,8 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
       dbFilename: 'minitax.db',
       dbPath: `MiniTax/UserData/Profiles/${profileId}/Data/minitax.db`,
       sizeBytes: approxSize,
-      schemaVersion: 1,
-      applicationVersion: '1.0.0',
+      schemaVersion: MINITAX_SCHEMA_VERSION,
+      applicationVersion: MINITAX_APP_VERSION,
       totalDocuments: docs.length,
       totalCustomers: custs.length,
       earliestDocumentDate: dates.length > 0 ? dates[0] : null,
@@ -1402,9 +1399,35 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
 
     return {
       ok: true,
-      messageTh: `ฐานข้อมูล minitax.db สมบูรณ์ 100% (Schema v1 • PRAGMA integrity_check: OK • PRAGMA foreign_keys: ON • เอกสารทั้งหมด ${docs.length} รายการ ไม่พบเลขที่ซ้ำ)`,
+      messageTh: `ฐานข้อมูล minitax.db สมบูรณ์ 100% (Schema v${MINITAX_SCHEMA_VERSION} • PRAGMA integrity_check: OK • PRAGMA foreign_keys: ON • เอกสารทั้งหมด ${docs.length} รายการ ไม่พบเลขที่ซ้ำ)`,
       checkedAt,
     };
+  }
+
+  getHealthReport(diskSpaceBytes: number | null = null): SystemHealthReport {
+    const settings = this.getSettings();
+    const docs = this.getDocuments();
+    const backups = this.getBackupHistory();
+    const updates = this.getUpdateHistory();
+    const integrity = this.runIntegrityCheck();
+    const profile = this.getActiveProfile();
+    const recentErrorsCount = updates.filter((u) => u.status === 'FAILED_VALIDATION').length;
+
+    return evaluateSystemHealth({
+      applicationVersion: MINITAX_APP_VERSION,
+      schemaVersion: MINITAX_SCHEMA_VERSION,
+      databaseLocation: profile.dbPath,
+      databaseAccessible: true,
+      integrityOk: integrity.ok,
+      integrityMessageTh: integrity.messageTh,
+      availableDiskSpaceBytes: diskSpaceBytes,
+      documents: docs,
+      backupHistory: backups,
+      autoBackupEnabled: settings.autoBackupEnabled,
+      pendingRecovery: false,
+      recentErrorsCount,
+      missingPdfCount: 0,
+    });
   }
 
   getBackupHistory(): BackupHistoryItem[] {
@@ -1439,9 +1462,9 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
 
     const manifest: BackupManifest = {
       backupFormatVersion: '1.0',
-      applicationVersion: '1.0.0',
-      databaseSchemaVersion: 1,
-      databaseUuid: `db-uuid-${this.activeProfileId}-v1`,
+      applicationVersion: MINITAX_APP_VERSION,
+      databaseSchemaVersion: MINITAX_SCHEMA_VERSION,
+      databaseUuid: `db-uuid-${this.activeProfileId}-v${MINITAX_SCHEMA_VERSION}`,
       profileId: this.activeProfileId,
       shopName: settings.shopName,
       createdAt: now.toISOString(),
@@ -1520,12 +1543,16 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
     return record;
   }
 
+  getRollbackCandidates(): RollbackCandidate[] {
+    return buildRollbackCandidatesFromHistory(this.getUpdateHistory(), MINITAX_SCHEMA_VERSION);
+  }
+
   exportFullJsonState(): string {
     const payload = {
       manifest: {
         backupFormatVersion: '1.0',
-        applicationVersion: '1.0.0',
-        databaseSchemaVersion: 1,
+        applicationVersion: MINITAX_APP_VERSION,
+        databaseSchemaVersion: MINITAX_SCHEMA_VERSION,
         profileId: this.activeProfileId,
         shopName: this.getSettings().shopName,
         exportedAt: new Date().toISOString(),
@@ -1565,7 +1592,7 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
 
     if (
       parsed.manifest?.databaseSchemaVersion &&
-      parsed.manifest.databaseSchemaVersion > 1
+      parsed.manifest.databaseSchemaVersion > MINITAX_SCHEMA_VERSION
     ) {
       throw new Error('ฐานข้อมูลไม่รองรับโปรแกรมเวอร์ชันนี้ (Schema เวอร์ชันใหม่กว่าโปรแกรมปัจจุบัน)');
     }
@@ -1573,11 +1600,18 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
     // Create mandatory safety backup before replacing current data
     this.createBackup('PRE_RESTORE', true);
 
+    const upgradedSettings: ShopSettings = {
+      ...DEFAULT_SHOP_SETTINGS,
+      ...parsed.settings,
+      ...resolveUpgradePrintLayout(parsed.settings),
+      trustedUpdateRepo: parsed.settings.trustedUpdateRepo || DEFAULT_TRUSTED_UPDATE_REPO,
+    };
+
     let targetProfileId = this.activeProfileId;
     if (targetProfileMode === 'NEW_PROFILE') {
       const created = this.createProfile(
         newProfileName || `Restored_${Date.now().toString().slice(-4)}`,
-        parsed.settings.shopName
+        upgradedSettings.shopName
       );
       targetProfileId = created.id;
     }
@@ -1592,7 +1626,7 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
       restoredDocs
     );
 
-    localStorage.setItem(this.key('SETTINGS', targetProfileId), JSON.stringify(parsed.settings));
+    localStorage.setItem(this.key('SETTINGS', targetProfileId), JSON.stringify(upgradedSettings));
     localStorage.setItem(this.key('CUSTOMERS', targetProfileId), JSON.stringify(parsed.customers));
     localStorage.setItem(this.key('DOCUMENTS', targetProfileId), JSON.stringify(restoredDocs));
     localStorage.setItem(
@@ -1615,6 +1649,16 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
     );
 
     return this.getActiveProfile();
+  }
+
+  clearAllData(): void {
+    Object.keys(localStorage).forEach((k) => {
+      if (k.startsWith('MINITAX_')) {
+        localStorage.removeItem(k);
+      }
+    });
+    this.activeProfileId = 'Default';
+    this.ensureInitialized();
   }
 }
 

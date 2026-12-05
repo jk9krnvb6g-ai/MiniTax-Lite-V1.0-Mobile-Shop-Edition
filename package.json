@@ -1,22 +1,26 @@
 {
-  "name": "react-example",
+  "name": "minitax-lite",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.1.0",
+  "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "test": "tsx --test src/utils/finance.test.ts src/utils/maintenance.test.ts src/utils/issuanceWorkflow.test.ts src/utils/printBulk.test.ts electron/electron.test.ts",
+    "electron:dev": "electron .",
+    "electron:rebuild": "electron-builder install-app-deps",
+    "dist:win": "npm run build && electron-builder --win portable --x64",
+    "clean": "node -e \"const fs=require('fs'); ['dist','dist-electron','release','server.js'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}));\"",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
+    "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.3",
     "exceljs": "^4.4.0",
-    "express": "^4.21.2",
     "jszip": "^3.10.2",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
@@ -28,14 +32,69 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
+  },
+  "build": {
+    "appId": "com.minitax.lite.mobileshop",
+    "productName": "MiniTax Lite",
+    "asar": true,
+    "asarUnpack": [
+      "**/node_modules/better-sqlite3/**",
+      "**/*.node"
+    ],
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "electron/schema.sql",
+        "to": "System/schema.sql"
+      },
+      {
+        "from": "electron/maintenanceEngine.cjs",
+        "to": "System/maintenanceEngine.cjs"
+      },
+      {
+        "from": "electron/updater.cjs",
+        "to": "System/updater.cjs"
+      },
+      {
+        "from": "Tools",
+        "to": "Tools"
+      },
+      {
+        "from": "docs",
+        "to": "docs"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MiniTax.exe"
+    },
+    "portable": {
+      "artifactName": "MiniTax.exe"
+    }
   }
 }

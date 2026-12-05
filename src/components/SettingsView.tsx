@@ -1,1280 +1,1401 @@
-import React, { useState } from 'react';
-import JSZip from 'jszip';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Store,
-  Percent,
-  Hash,
   FileText,
-  Printer,
-  Database,
   HardDriveDownload,
   RefreshCw,
-  Sun,
-  Info,
+  Sliders,
+  Save,
+  CheckCircle2,
+  FolderOpen,
+  Upload,
   ShieldCheck,
   AlertTriangle,
-  Lock,
-  Unlock,
-  Upload,
-  Download,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Wrench,
+  RotateCcw,
+  Power,
+  Activity,
+  Globe,
+  ShieldAlert,
 } from 'lucide-react';
 import {
-  BackupHistoryItem,
-  DatabaseProfileInfo,
-  SequenceRecord,
   ShopSettings,
+  FinancialDocument,
+  Customer,
+  PurchaseVatRecord,
+  AuditLogRecord,
+  BackupHistoryItem,
+  DocumentType,
+  PrintLayoutMode,
   UpdateHistoryItem,
-  UpdateManifest,
+  RollbackCandidate,
+  SystemHealthReport,
 } from '../types/minitax';
+import { formatBuddhistDate } from '../utils/finance';
+import { DOCUMENT_TYPE_LABELS_TH } from '../utils/pdfEngine';
+import { parseAndVerifyBackupFile } from '../utils/exportEngine';
 import {
-  computeDeterministicChecksum,
-  formatBuddhistDate,
-  TRUSTED_RELEASE_PUBLIC_KEY_ID,
-  verifyOfflineUpdatePackage,
-} from '../utils/finance';
+  normalizeSelectablePrintLayout,
+  PRINT_LAYOUT_OPTIONS,
+  PRINT_LAYOUT_SPECS,
+} from '../utils/printLayout';
 import {
-  downloadSampleOfflineUpdateZip,
-  downloadSystemBackupZip,
-} from '../utils/exportEngine';
-
-export type SettingsTabId =
-  | 'SHOP_INFO'
-  | 'VAT_CONFIG'
-  | 'NUMBERING'
-  | 'DOC_TEMPLATE'
-  | 'PRINTING'
-  | 'DATABASE'
-  | 'BACKUP_RESTORE'
-  | 'OFFLINE_UPDATE'
-  | 'DISPLAY'
-  | 'ABOUT';
-
-const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string }> = [
-  { id: 'SHOP_INFO', label: '1. ข้อมูลร้านค้า' },
-  { id: 'VAT_CONFIG', label: '2. ภาษีมูลค่าเพิ่ม' },
-  { id: 'NUMBERING', label: '3. เลขที่เอกสาร' },
-  { id: 'DOC_TEMPLATE', label: '4. รูปแบบเอกสาร' },
-  { id: 'PRINTING', label: '5. การพิมพ์' },
-  { id: 'DATABASE', label: '6. ฐานข้อมูล' },
-  { id: 'BACKUP_RESTORE', label: '7. สำรองและกู้คืนข้อมูล' },
-  { id: 'OFFLINE_UPDATE', label: '8. อัปเดตโปรแกรม' },
-  { id: 'DISPLAY', label: '9. การแสดงผล' },
-  { id: 'ABOUT', label: '10. เกี่ยวกับโปรแกรม & คู่มือ' },
-];
+  GithubReleaseCheckResult,
+  MINITAX_APP_VERSION,
+  MINITAX_SCHEMA_VERSION,
+  UpdateZipVerificationResult,
+  isProductionUpdateSigningConfigured,
+  normalizeTrustedGithubRepo,
+  parseGithubReleasePayload,
+  verifyUpdateZipArchive,
+} from '../utils/maintenance';
+import { getElectronBridge } from '../repositories/electronRepository';
 
 interface SettingsViewProps {
   settings: ShopSettings;
-  profiles: DatabaseProfileInfo[];
-  activeProfile: DatabaseProfileInfo;
-  sequences: SequenceRecord[];
+  documents: FinancialDocument[];
+  customers: Customer[];
+  purchaseVatRecords: PurchaseVatRecord[];
+  auditLogs: AuditLogRecord[];
   backupHistory: BackupHistoryItem[];
   updateHistory: UpdateHistoryItem[];
-  onSaveSettings: (partial: Partial<ShopSettings>) => void;
-  onSwitchProfile: (profileId: string) => void;
-  onCreateProfile: (name: string, shopName: string) => void;
-  onRunIntegrityCheck: () => { ok: boolean; messageTh: string; checkedAt: string };
-  onReconcileSequences: () => void;
-  onCreateBackup: (
-    triggerType: BackupHistoryItem['triggerType'],
-    protect?: boolean
-  ) => BackupHistoryItem;
-  onToggleBackupProtection: (backupId: string) => void;
-  onExportFullJsonState: () => string;
-  onImportFullJsonState: (
-    jsonContent: string,
-    targetMode: 'CURRENT' | 'NEW_PROFILE',
-    newProfileName?: string
+  rollbackCandidates: RollbackCandidate[];
+  healthReport: SystemHealthReport;
+  onSaveSettings: (newSettings: Partial<ShopSettings>) => void;
+  onBackupNow: () => void;
+  onRestoreBackupJson: (jsonContent: string) => Promise<void> | void;
+  onRecordUpdateAttempt: (
+    item: Omit<UpdateHistoryItem, 'id' | 'executedAt'>
   ) => void;
-  onRecordUpdateAttempt: (item: Omit<UpdateHistoryItem, 'id' | 'executedAt'>) => void;
-  onOpenSetupWizard: () => void;
+  onRunIntegrityCheck: () =>
+    | Promise<{ ok: boolean; messageTh: string; checkedAt: string }>
+    | { ok: boolean; messageTh: string; checkedAt: string };
+  onReconcileSequences: () => Promise<void> | void;
+  onRefreshHealth?: () => void;
+  onRestartApp?: () => Promise<string | null> | string | null;
+  onClearAllData: () => Promise<void> | void;
 }
+
+type SettingsGroupTab =
+  | 'SHOP_INFO'
+  | 'DOCUMENT_PRINT'
+  | 'BACKUP_RESTORE'
+  | 'APP_UPDATE'
+  | 'ADVANCED';
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
-  profiles,
-  activeProfile,
-  sequences,
+  documents,
+  customers,
+  purchaseVatRecords,
+  auditLogs,
   backupHistory,
   updateHistory,
+  rollbackCandidates,
+  healthReport,
   onSaveSettings,
-  onSwitchProfile,
-  onCreateProfile,
+  onBackupNow,
+  onRestoreBackupJson,
+  onRecordUpdateAttempt,
   onRunIntegrityCheck,
   onReconcileSequences,
-  onCreateBackup,
-  onToggleBackupProtection,
-  onExportFullJsonState,
-  onImportFullJsonState,
-  onRecordUpdateAttempt,
-  onOpenSetupWizard,
+  onRefreshHealth,
+  onRestartApp,
+  onClearAllData,
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingsTabId>('SHOP_INFO');
-  const [form, setForm] = useState<ShopSettings>({ ...settings });
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // Exact FIVE simple settings groups
+  const [activeGroup, setActiveGroup] = useState<SettingsGroupTab>('SHOP_INFO');
+  const [formState, setFormState] = useState<ShopSettings>(settings);
+  const [savedBanner, setSavedBanner] = useState<string | null>(null);
 
-  // Database profile creation state
-  const [newProfileName, setNewProfileName] = useState('');
-  const [newProfileShopName, setNewProfileShopName] = useState('');
-  const [integrityResult, setIntegrityResult] = useState<string | null>(null);
+  useEffect(() => {
+    setFormState(settings);
+  }, [settings]);
 
-  // Restore state
-  const [restoreTargetMode, setRestoreTargetMode] = useState<'CURRENT' | 'NEW_PROFILE'>('CURRENT');
-  const [restoreNewProfileName, setRestoreNewProfileName] = useState('');
+  // Group 5 (ตั้งค่าขั้นสูง) collapsed by default
+  const [isAdvancedExpanded, setIsAdvancedExpanded] = useState(false);
+  const [showHealthTechDetails, setShowHealthTechDetails] = useState(false);
 
-  // Offline Update verification state
-  const [inspectedUpdatePkg, setInspectedUpdatePkg] = useState<{
+  // Restore staging preview state (.zip and .json supported)
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const [stagedBackup, setStagedBackup] = useState<{
     fileName: string;
-    manifest: UpdateManifest;
-    signature: string;
-    valid: boolean;
-    errors: string[];
+    backupDate: string;
+    docCount: number;
+    verifiedFileCount: number;
+    rawJson: string;
   } | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
 
-  const handleSaveForm = (e: React.FormEvent) => {
+  // Group 4 (อัปเดตโปรแกรม) state
+  const updateInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectedUpdateFile, setSelectedUpdateFile] = useState<string | null>(null);
+  const [zipVerification, setZipVerification] =
+    useState<UpdateZipVerificationResult | null>(null);
+  const [checkingGithub, setCheckingGithub] = useState<boolean>(false);
+  const [githubRelease, setGithubRelease] =
+    useState<GithubReleaseCheckResult | null>(null);
+  const [repoInput, setRepoInput] = useState<string>(settings.trustedUpdateRepo || '');
+  const [repoError, setRepoError] = useState<string | null>(null);
+
+  // Diagnostics & restart feedback
+  const [diagnosticResult, setDiagnosticResult] = useState<string | null>(null);
+  const [restartNotice, setRestartNotice] = useState<string | null>(null);
+
+  const lastSuccessBackup = backupHistory.find((b) => b.status === 'SUCCESS');
+  const signingConfigured = isProductionUpdateSigningConfigured();
+  const selectableLayout = normalizeSelectablePrintLayout(formState.printLayout);
+  const isLegacyLayoutStored = formState.printLayout !== selectableLayout;
+  const selectedLayoutSpec =
+    PRINT_LAYOUT_SPECS[selectableLayout] ||
+    PRINT_LAYOUT_SPECS.A4_PORTRAIT_ORIGINAL_AND_COPY;
+
+  const showSavedToast = (msg: string) => {
+    setSavedBanner(msg);
+    setTimeout(() => setSavedBanner(null), 4000);
+  };
+
+  const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
-    onSaveSettings(form);
-    setFeedbackMsg('บันทึกการตั้งค่าระบบเรียบร้อยแล้ว');
+    onSaveSettings(formState);
+    showSavedToast('บันทึกการตั้งค่าเรียบร้อยแล้ว');
   };
 
-  const handleManualBackupAndDownload = async () => {
-    setErrorMsg(null);
-    const created = onCreateBackup('MANUAL', false);
-    const fullState = onExportFullJsonState();
-    await downloadSystemBackupZip({
-      fileName: created.fileName,
-      manifest: created.manifest,
-      fullJsonState: fullState,
-      settings,
-    });
-    setFeedbackMsg(`สร้างและดาวน์โหลดไฟล์สำรองข้อมูล ${created.fileName} เรียบร้อยแล้ว`);
-  };
-
-  const handleRestoreFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setErrorMsg(null);
-    setFeedbackMsg(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setFormState((prev) => ({
+          ...prev,
+          logoDataUrl: reader.result as string,
+          showLogoOnDocument: true,
+        }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
+  const handleSelectBackupFolder = async () => {
+    const bridge = getElectronBridge();
+    if (bridge?.selectFolder) {
+      const folder = await bridge.selectFolder();
+      if (folder) {
+        const updated = { ...formState, backupDirectory: folder };
+        setFormState(updated);
+        onSaveSettings(updated);
+        showSavedToast(`เปลี่ยนโฟลเดอร์สำรองข้อมูลเป็น ${folder}`);
+        return;
+      }
+    }
+
+    const updated = { ...formState, backupDirectory: 'MiniTax/Backup' };
+    setFormState(updated);
+    onSaveSettings(updated);
+    showSavedToast('ตั้งค่าตำแหน่งจัดเก็บเป็น MiniTax/Backup เรียบร้อยแล้ว');
+  };
+
+  const handleRestoreFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setRestoreError(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    const result = await parseAndVerifyBackupFile(file);
+    if (!result.ok || !result.rawJson) {
+      setStagedBackup(null);
+      setRestoreError(result.errorTh || 'ไม่สามารถตรวจสอบไฟล์สำรองข้อมูลได้');
+      return;
+    }
+
+    setStagedBackup({
+      fileName: file.name,
+      backupDate: result.backupDate || new Date().toISOString().slice(0, 10),
+      docCount: result.docCount ?? 0,
+      verifiedFileCount: result.verifiedFileCount ?? 1,
+      rawJson: result.rawJson,
+    });
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!stagedBackup) return;
     try {
-      if (file.name.endsWith('.zip')) {
-        const zip = await JSZip.loadAsync(file);
-        const snapshotFile = zip.file('Data/minitax.db.snapshot.json');
-        if (!snapshotFile) {
+      await onRestoreBackupJson(stagedBackup.rawJson);
+      setStagedBackup(null);
+      showSavedToast('กู้คืนข้อมูลสำเร็จ และสำรองข้อมูลชุดเดิมไว้เรียบร้อยแล้ว');
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'กู้คืนข้อมูลไม่สำเร็จ');
+    }
+  };
+
+  const handleCheckGithubRelease = async () => {
+    const cleanRepo = normalizeTrustedGithubRepo(settings.trustedUpdateRepo || '');
+    if (!cleanRepo) {
+      setGithubRelease({
+        ok: false,
+        repo: settings.trustedUpdateRepo || '',
+        currentVersion: MINITAX_APP_VERSION,
+        hasNewerVersion: false,
+        signingKeyConfigured: signingConfigured,
+        errorTh: 'รูปแบบ GitHub Repository ไม่ถูกต้อง กรุณาตรวจสอบในเมนู ตั้งค่าขั้นสูง',
+      });
+      return;
+    }
+
+    setCheckingGithub(true);
+    try {
+      const bridge = getElectronBridge();
+      let payload: Record<string, unknown>;
+      if (bridge?.checkGithubRelease) {
+        payload = await bridge.checkGithubRelease(cleanRepo);
+      } else {
+        const res = await fetch(
+          `https://api.github.com/repos/${cleanRepo}/releases/latest`,
+          {
+            headers: { Accept: 'application/vnd.github+json' },
+          }
+        );
+        if (!res.ok) {
           throw new Error(
-            'ไฟล์สำรองข้อมูลไม่สมบูรณ์: ไม่พบไฟล์ Data/minitax.db.snapshot.json ในแพ็กเกจ ZIP'
+            res.status === 404
+              ? 'ยังไม่พบ Release อย่างเป็นทางการบน GitHub Releases สำหรับ Repository นี้'
+              : `ไม่สามารถเชื่อมต่อ GitHub Releases ได้ (HTTP ${res.status})`
           );
         }
-        const jsonContent = await snapshotFile.async('string');
-        onImportFullJsonState(jsonContent, restoreTargetMode, restoreNewProfileName);
-        setFeedbackMsg(`กู้คืนข้อมูลจากไฟล์ ZIP (${file.name}) สำเร็จแล้ว`);
-      } else {
-        const text = await file.text();
-        onImportFullJsonState(text, restoreTargetMode, restoreNewProfileName);
-        setFeedbackMsg(`กู้คืนข้อมูลจากไฟล์ ${file.name} สำเร็จแล้ว`);
+        payload = (await res.json()) as Record<string, unknown>;
       }
+
+      const parsed = parseGithubReleasePayload({
+        repo: cleanRepo,
+        currentVersion: MINITAX_APP_VERSION,
+        releaseJson: payload as Parameters<typeof parseGithubReleasePayload>[0]['releaseJson'],
+        signingKeyConfigured: signingConfigured,
+      });
+      setGithubRelease(parsed);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'การกู้คืนข้อมูลไม่สำเร็จ');
+      setGithubRelease({
+        ok: false,
+        repo: cleanRepo,
+        currentVersion: MINITAX_APP_VERSION,
+        hasNewerVersion: false,
+        signingKeyConfigured: signingConfigured,
+        errorTh: `ไม่สามารถตรวจสอบออนไลน์ได้ (${
+          err instanceof Error ? err.message : 'ไม่มีอินเทอร์เน็ต'
+        }) สามารถใช้การอัปเดตด้วยไฟล์ ZIP แบบออฟไลน์แทนได้`,
+      });
     } finally {
-      e.target.value = '';
+      setCheckingGithub(false);
     }
   };
 
-  const handleUpdatePackageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleSelectUpdatePackage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setErrorMsg(null);
-    setFeedbackMsg(null);
+    e.target.value = '';
+    setSelectedUpdateFile(file.name);
 
-    try {
-      const zip = await JSZip.loadAsync(file);
-      const manifestEntry = zip.file('update-manifest.json');
-      const sigEntry = zip.file('manifest.sig');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const result = await verifyUpdateZipArchive({
+      zipBytes: bytes,
+      currentAppVersion: MINITAX_APP_VERSION,
+      currentSchemaVersion: MINITAX_SCHEMA_VERSION,
+    });
+    setZipVerification(result);
 
-      if (!manifestEntry) {
-        throw new Error('ไม่พบไฟล์ update-manifest.json ในแพ็กเกจอัปเดต');
-      }
-
-      const manifestText = await manifestEntry.async('string');
-      const manifest: UpdateManifest = JSON.parse(manifestText);
-      const signature = sigEntry ? await sigEntry.async('string') : '';
-
-      const actualFileChecksums: Record<string, string> = {};
-      for (const relPath of manifest.authorizedFilePaths) {
-        const f = zip.file(relPath);
-        if (f) {
-          const content = await f.async('string');
-          actualFileChecksums[relPath] = computeDeterministicChecksum(content);
-        }
-      }
-
-      const check = verifyOfflineUpdatePackage({
-        currentAppVersion: activeProfile.applicationVersion,
-        currentSchemaVersion: activeProfile.schemaVersion,
-        manifest,
-        signature,
-        actualFileChecksums,
+    if (!result.valid) {
+      onRecordUpdateAttempt({
+        fromVersion: MINITAX_APP_VERSION,
+        toVersion: result.manifest?.targetApplicationVersion || '-',
+        sourceType: 'LOCAL_ZIP',
+        packageName: file.name,
+        status: 'FAILED_VALIDATION',
+        messageTh: result.errors[0] || 'ไม่ผ่านการตรวจสอบลายเซ็นและความปลอดภัย',
       });
-
-      setInspectedUpdatePkg({
-        fileName: file.name,
-        manifest,
-        signature,
-        valid: check.valid,
-        errors: check.errors,
-      });
-
-      if (!check.valid) {
-        onRecordUpdateAttempt({
-          fromVersion: activeProfile.applicationVersion,
-          toVersion: manifest.targetApplicationVersion,
-          packageName: file.name,
-          status: 'FAILED_VALIDATION',
-          messageTh: check.errors.join(' | '),
-        });
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบแพ็กเกจอัปเดตได้');
-    } finally {
-      e.target.value = '';
     }
   };
 
-  const handleExecuteSimulatedOfflineUpdate = () => {
-    if (!inspectedUpdatePkg || !inspectedUpdatePkg.valid) return;
-    // Step 13: Mandatory pre-update backup
-    const preBackup = onCreateBackup('PRE_UPDATE', true);
-    onRecordUpdateAttempt({
-      fromVersion: activeProfile.applicationVersion,
-      toVersion: inspectedUpdatePkg.manifest.targetApplicationVersion,
-      packageName: inspectedUpdatePkg.fileName,
-      status: 'COMMITTED',
-      preUpdateBackupId: preBackup.id,
-      messageTh: `สำรองข้อมูลก่อนอัปเดต (${preBackup.fileName}) และตรวจสอบลายเซ็นดิจิทัลผ่านเรียบร้อย (ในโหมดตัวอย่างเว็บเบราว์เซอร์ ระบบจำลองการเรียก MiniTaxUpdater.exe โดยไม่เขียนทับไฟล์จริง)`,
-    });
-    setFeedbackMsg(
-      `ตรวจสอบแพ็กเกจ ${inspectedUpdatePkg.fileName} และสำรองข้อมูลอัตโนมัติก่อนอัปเดตสำเร็จ`
-    );
+  const handleSaveTrustedRepo = () => {
+    setRepoError(null);
+    const normalized = normalizeTrustedGithubRepo(repoInput);
+    if (!normalized) {
+      setRepoError('กรุณาระบุในรูปแบบ owner/repo เช่น jk9krnvb6g-ai/MiniTax-Lite-V1.0-Mobile-Shop-Edition');
+      return;
+    }
+    setRepoInput(normalized);
+    onSaveSettings({ trustedUpdateRepo: normalized });
+    showSavedToast(`บันทึก GitHub Repository ที่เชื่อถือได้: ${normalized}`);
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="max-w-5xl mx-auto space-y-5">
+      {/* Header */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-            ตั้งค่าโปรแกรม ฐานข้อมูล สำรองข้อมูล และอัปเดตระบบ (Settings)
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            จัดการข้อมูลร้านค้า ภาษีมูลค่าเพิ่ม ลำดับเลขที่เอกสาร โปรไฟล์ฐานข้อมูล SQLite สำรอง/กู้คืนข้อมูล และอัปเดตแบบ Offline
+          <h1 className="text-xl font-bold text-slate-900">ตั้งค่าระบบ</h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            จัดการข้อมูลร้านค้า รูปแบบเอกสาร การสำรองข้อมูล และการอัปเดตโปรแกรม
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenSetupWizard}
-          className="px-3.5 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 rounded-lg"
-        >
-          เปิดตัวช่วยตั้งค่า 7 ขั้นตอน (Setup Wizard)
-        </button>
+        {savedBanner && (
+          <div className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-bold">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            {savedBanner}
+          </div>
+        )}
       </div>
 
-      {feedbackMsg && (
-        <div
-          role="status"
-          className="p-3.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs rounded-xl flex items-center gap-2"
-        >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{feedbackMsg}</span>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div
-          role="alert"
-          className="p-3.5 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs rounded-xl flex items-center gap-2"
-        >
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      {/* 10 Tabs Bar */}
-      <div className="flex flex-wrap items-center gap-1.5 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
-        {SETTINGS_TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => {
-              setActiveTab(t.id);
-              setFeedbackMsg(null);
-              setErrorMsg(null);
-            }}
-            className={`px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-              activeTab === t.id
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
+      {/* FIVE Simple Settings Groups Navigation */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+        {(
+          [
+            { id: 'SHOP_INFO', label: 'ข้อมูลร้านค้า', icon: Store },
+            { id: 'DOCUMENT_PRINT', label: 'เอกสารและการพิมพ์', icon: FileText },
+            { id: 'BACKUP_RESTORE', label: 'สำรองและกู้คืนข้อมูล', icon: HardDriveDownload },
+            { id: 'APP_UPDATE', label: 'อัปเดตโปรแกรม', icon: RefreshCw },
+            { id: 'ADVANCED', label: 'ตั้งค่าขั้นสูง', icon: Sliders },
+          ] as {
+            id: SettingsGroupTab;
+            label: string;
+            icon: React.ComponentType<{ className?: string }>;
+          }[]
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeGroup === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveGroup(tab.id)}
+              className={`flex items-center gap-2.5 px-3.5 py-3 rounded-xl border text-left transition-all ${
+                isActive
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="text-xs font-bold truncate">{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Tab 1–5 & 9: Settings Form Tabs */}
-      {['SHOP_INFO', 'VAT_CONFIG', 'NUMBERING', 'DOC_TEMPLATE', 'PRINTING', 'DISPLAY'].includes(
-        activeTab
-      ) && (
+      {/* =====================================================================
+          GROUP 1 — ข้อมูลร้านค้า
+         ===================================================================== */}
+      {activeGroup === 'SHOP_INFO' && (
         <form
-          onSubmit={handleSaveForm}
-          className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-5 text-xs"
+          onSubmit={handleSave}
+          className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5"
         >
-          {activeTab === 'SHOP_INFO' && (
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <Store className="w-4 h-4 text-blue-600" />
-                <span>ข้อมูลร้านค้าและสถานประกอบการ</span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block font-medium mb-1">ชื่อร้านค้า *</label>
-                  <input
-                    type="text"
-                    value={form.shopName}
-                    onChange={(e) => setForm({ ...form, shopName: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">ชื่อนิติบุคคล / ชื่อจดทะเบียน</label>
-                  <input
-                    type="text"
-                    value={form.legalName}
-                    onChange={(e) => setForm({ ...form, legalName: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block font-medium mb-1">ที่อยู่จดทะเบียน *</label>
-                  <input
-                    type="text"
-                    value={form.address}
-                    onChange={(e) => setForm({ ...form, address: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">เลขประจำตัวผู้เสียภาษีอากร (13 หลัก) *</label>
-                  <input
-                    type="text"
-                    maxLength={13}
-                    value={form.taxId}
-                    onChange={(e) => setForm({ ...form, taxId: e.target.value })}
-                    className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block font-medium mb-1">สำนักงานใหญ่ / สาขา</label>
-                    <select
-                      value={form.branchType}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          branchType: e.target.value as 'HEAD_OFFICE' | 'BRANCH',
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                    >
-                      <option value="HEAD_OFFICE">สำนักงานใหญ่</option>
-                      <option value="BRANCH">สาขา</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-medium mb-1">รหัสสาขา</label>
-                    <input
-                      type="text"
-                      maxLength={5}
-                      value={form.branchCode}
-                      onChange={(e) => setForm({ ...form, branchCode: e.target.value })}
-                      className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">เบอร์โทรศัพท์</label>
-                  <input
-                    type="text"
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">อีเมล</label>
-                  <input
-                    type="email"
-                    value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-              </div>
+          <h2 className="text-base font-bold text-slate-900 border-b border-slate-100 pb-3">
+            ข้อมูลร้านค้า
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                ชื่อร้านค้า (แสดงหน้าร้านและหัวบิล) *
+              </label>
+              <input
+                type="text"
+                required
+                value={formState.shopName}
+                onChange={(e) => setFormState({ ...formState, shopName: e.target.value })}
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm"
+              />
             </div>
-          )}
 
-          {activeTab === 'VAT_CONFIG' && (
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <Percent className="w-4 h-4 text-blue-600" />
-                <span>การตั้งค่าภาษีมูลค่าเพิ่ม (VAT Engine)</span>
-              </div>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.isVatRegistered}
-                  onChange={(e) => setForm({ ...form, isVatRegistered: e.target.checked })}
-                />
-                <span className="font-semibold">
-                  กิจการจดทะเบียนภาษีมูลค่าเพิ่ม (หากปิด ระบบจะอนุญาตให้ออกเฉพาะใบเสร็จรับเงิน REC)
-                </span>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                ชื่อนิติบุคคล / ชื่อจดทะเบียนภาษี *
               </label>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div>
-                  <label className="block font-medium mb-1">อัตรา VAT (%)</label>
-                  <input
-                    type="number"
-                    value={form.defaultVatRate}
-                    onChange={(e) =>
-                      setForm({ ...form, defaultVatRate: Number(e.target.value) || 7 })
-                    }
-                    className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">โหมดการตั้งราคาขาย</label>
-                  <select
-                    value={form.defaultPricingMode}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        defaultPricingMode: e.target.value as 'INCLUSIVE' | 'EXCLUSIVE',
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  >
-                    <option value="INCLUSIVE">ราคาขายรวม VAT แล้ว</option>
-                    <option value="EXCLUSIVE">ราคาขายแยก VAT</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">วันที่มีผล</label>
-                  <input
-                    type="date"
-                    value={form.vatEffectiveDate}
-                    onChange={(e) => setForm({ ...form, vatEffectiveDate: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.canIssueAbbreviatedTaxInvoice}
-                  onChange={(e) =>
-                    setForm({ ...form, canIssueAbbreviatedTaxInvoice: e.target.checked })
-                  }
-                />
-                <span>เปิดสิทธิ์การออกใบกำกับภาษีอย่างย่อ (STAX) ตามมาตรา 86/6</span>
-              </label>
+              <input
+                type="text"
+                required
+                value={formState.legalName}
+                onChange={(e) => setFormState({ ...formState, legalName: e.target.value })}
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm"
+              />
             </div>
-          )}
 
-          {activeTab === 'NUMBERING' && (
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <Hash className="w-4 h-4 text-blue-600" />
-                <span>การตั้งค่าเลขที่เอกสารอัตโนมัติ (Atomic Numbering)</span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div>
-                  <label className="block font-medium mb-1">รูปแบบการรันเลขที่</label>
-                  <select
-                    value={form.numberingMode}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        numberingMode: e.target.value as ShopSettings['numberingMode'],
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  >
-                    <option value="ANNUAL">รายปี พ.ศ. (เช่น TAX-2569-000001)</option>
-                    <option value="MONTHLY">รายเดือน พ.ศ. (เช่น TAX-2569-11-000001)</option>
-                    <option value="CONTINUOUS">ต่อเนื่องไม่แยกปี</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">จำนวนหลักตัวเลข</label>
-                  <input
-                    type="number"
-                    min={4}
-                    max={8}
-                    value={form.digitLength}
-                    onChange={(e) =>
-                      setForm({ ...form, digitLength: Math.max(4, Number(e.target.value) || 6) })
-                    }
-                    className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">
-                    รหัสขอบเขตเครื่อง (กรณีใช้หลายเครื่องแยกกัน)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="เช่น POS01"
-                    value={form.numberingScope}
-                    onChange={(e) => setForm({ ...form, numberingScope: e.target.value })}
-                    className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-2">
-                <h4 className="font-semibold mb-2">ลำดับเลขที่เอกสารปัจจุบันในฐานข้อมูล:</h4>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                  {sequences.map((seq) => (
-                    <div
-                      key={seq.id}
-                      className="p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
-                    >
-                      <span className="font-bold text-blue-600">{seq.documentType}</span>
-                      <p className="font-mono text-[11px] text-slate-500">
-                        งวด {seq.periodKey}: ล่าสุด #{seq.currentSequence}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                เลขประจำตัวผู้เสียภาษี (13 หลัก) *
+              </label>
+              <input
+                type="text"
+                maxLength={13}
+                required
+                value={formState.taxId}
+                onChange={(e) => setFormState({ ...formState, taxId: e.target.value })}
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono"
+              />
             </div>
-          )}
 
-          {activeTab === 'DOC_TEMPLATE' && (
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <FileText className="w-4 h-4 text-blue-600" />
-                <span>รูปแบบเอกสารและข้อความท้ายบิล</span>
-              </div>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.showImeiOnDocument}
-                  onChange={(e) => setForm({ ...form, showImeiOnDocument: e.target.checked })}
-                />
-                <span>แสดงหมายเลขเครื่อง (IMEI 1 / IMEI 2 / Serial Number) บนเอกสาร</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.showSignatureBlocks}
-                  onChange={(e) => setForm({ ...form, showSignatureBlocks: e.target.checked })}
-                />
-                <span>แสดงช่องลงลายมือชื่อผู้รับสินค้า ผู้รับเงิน และผู้มีอำนาจลงนาม</span>
-              </label>
+            <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block font-medium mb-1">ข้อความหมายเหตุท้ายเอกสารมาตรฐาน</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  ประเภทสาขา
+                </label>
+                <select
+                  value={formState.branchType}
+                  onChange={(e) =>
+                    setFormState({
+                      ...formState,
+                      branchType: e.target.value as 'HEAD_OFFICE' | 'BRANCH',
+                      branchCode:
+                        e.target.value === 'HEAD_OFFICE' ? '00000' : formState.branchCode,
+                    })
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                >
+                  <option value="HEAD_OFFICE">สำนักงานใหญ่</option>
+                  <option value="BRANCH">สาขา</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  รหัสสาขา *
+                </label>
                 <input
                   type="text"
-                  value={form.templateFooterNote}
-                  onChange={(e) => setForm({ ...form, templateFooterNote: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                  maxLength={5}
+                  required
+                  value={formState.branchCode}
+                  onChange={(e) => setFormState({ ...formState, branchCode: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
                 />
               </div>
             </div>
-          )}
 
-          {activeTab === 'PRINTING' && (
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <Printer className="w-4 h-4 text-blue-600" />
-                <span>การตั้งค่าเครื่องพิมพ์และกระดาษ A4</span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div>
-                  <label className="block font-medium mb-1">เครื่องพิมพ์เริ่มต้น</label>
-                  <input
-                    type="text"
-                    value={form.printerName}
-                    onChange={(e) => setForm({ ...form, printerName: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">การวางแนวกระดาษ A4</label>
-                  <select
-                    value={form.orientation}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        orientation: e.target.value as 'PORTRAIT' | 'LANDSCAPE',
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  >
-                    <option value="PORTRAIT">แนวตั้ง (Portrait)</option>
-                    <option value="LANDSCAPE">แนวนอน (Landscape)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">จำนวนชุดพิมพ์เริ่มต้น</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={form.defaultCopies}
-                    onChange={(e) =>
-                      setForm({ ...form, defaultCopies: Math.max(1, Number(e.target.value) || 1) })
-                    }
-                    className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-              </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                ที่อยู่สถานประกอบการ *
+              </label>
+              <textarea
+                rows={2}
+                required
+                value={formState.address}
+                onChange={(e) => setFormState({ ...formState, address: e.target.value })}
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm"
+              />
             </div>
-          )}
 
-          {activeTab === 'DISPLAY' && (
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <Sun className="w-4 h-4 text-blue-600" />
-                <span>โหมดการแสดงผล (Light Mode / Dark Mode)</span>
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                เบอร์โทรศัพท์ *
+              </label>
+              <input
+                type="text"
+                required
+                value={formState.phone}
+                onChange={(e) => setFormState({ ...formState, phone: e.target.value })}
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                โลโก้ร้านค้า (แสดงบนหัวเอกสาร)
+              </label>
               <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForm({ ...form, theme: 'light' });
-                    onSaveSettings({ theme: 'light' });
-                  }}
-                  className={`px-4 py-2.5 rounded-lg border font-medium ${
-                    settings.theme === 'light'
-                      ? 'border-blue-600 bg-blue-600 text-white'
-                      : 'border-slate-300 dark:border-slate-700'
-                  }`}
-                >
-                  โหมดสว่าง (Light Mode)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForm({ ...form, theme: 'dark' });
-                    onSaveSettings({ theme: 'dark' });
-                  }}
-                  className={`px-4 py-2.5 rounded-lg border font-medium ${
-                    settings.theme === 'dark'
-                      ? 'border-blue-600 bg-blue-600 text-white'
-                      : 'border-slate-300 dark:border-slate-700'
-                  }`}
-                >
-                  โหมดมืด (Dark Mode)
-                </button>
+                {formState.logoDataUrl && (
+                  <img
+                    src={formState.logoDataUrl}
+                    alt="Shop Logo"
+                    className="w-10 h-10 object-contain border border-slate-200 rounded-lg p-1"
+                  />
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleLogoUpload}
+                  className="text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700"
+                />
               </div>
             </div>
-          )}
+          </div>
 
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex justify-end">
+          <div className="flex justify-end pt-3 border-t border-slate-100">
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-xs"
             >
-              บันทึกการตั้งค่า
+              <Save className="w-4 h-4" />
+              บันทึกข้อมูลร้านค้า
             </button>
           </div>
         </form>
       )}
 
-      {/* Tab 6: DATABASE MANAGEMENT (Section 33) */}
-      {activeTab === 'DATABASE' && (
-        <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-6 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-2 text-sm font-bold">
-              <Database className="w-5 h-5 text-blue-600" />
-              <span>จัดการฐานข้อมูล SQLite (minitax.db) และโปรไฟล์ธุรกิจ</span>
-            </div>
+      {/* =====================================================================
+          GROUP 2 — เอกสารและการพิมพ์ (รวม 5 รูปแบบการพิมพ์)
+         ===================================================================== */}
+      {activeGroup === 'DOCUMENT_PRINT' && (
+        <form
+          onSubmit={handleSave}
+          className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5"
+        >
+          <h2 className="text-base font-bold text-slate-900 border-b border-slate-100 pb-3">
+            เอกสารและการพิมพ์
+          </h2>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const res = onRunIntegrityCheck();
-                  setIntegrityResult(res.messageTh);
-                }}
-                className="px-3.5 py-2 font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
-              >
-                ตรวจสอบความสมบูรณ์ (Integrity Check)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onReconcileSequences();
-                  setFeedbackMsg('ซิงค์ลำดับเลขที่เอกสารกับข้อมูลเอกสารในฐานข้อมูลเรียบร้อยแล้ว');
-                }}
-                className="px-3.5 py-2 font-medium border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                ตรวจสอบ/ซิงค์ลำดับเลขที่เอกสาร
-              </button>
-            </div>
-          </div>
-
-          {integrityResult && (
-            <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 rounded-lg font-medium">
-              {integrityResult}
-            </div>
-          )}
-
-          {/* Active Database Details Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-              <span className="text-slate-500">โปรไฟล์ที่ใช้งานอยู่ / ชื่อไฟล์</span>
-              <p className="font-bold text-sm mt-1">
-                {activeProfile.name} ({activeProfile.dbFilename})
-              </p>
-              <p className="font-mono text-[11px] text-slate-500 truncate">
-                {activeProfile.dbPath}
-              </p>
-            </div>
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-              <span className="text-slate-500">ขนาดฐานข้อมูล / Schema Version</span>
-              <p className="font-bold font-mono text-sm mt-1 tabular-nums">
-                {(activeProfile.sizeBytes / 1024).toFixed(1)} KB · Schema v
-                {activeProfile.schemaVersion}
-              </p>
-              <p className="text-[11px] text-emerald-600 font-semibold">
-                สถานะ: ปกติ ({activeProfile.healthStatus})
-              </p>
-            </div>
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-              <span className="text-slate-500">จำนวนเอกสาร / จำนวนลูกค้า</span>
-              <p className="font-bold font-mono text-sm mt-1 tabular-nums">
-                {activeProfile.totalDocuments} เอกสาร · {activeProfile.totalCustomers} ลูกค้า
-              </p>
-              <p className="text-[11px] text-slate-500">
-                สำรองล่าสุด:{' '}
-                {activeProfile.lastBackupAt
-                  ? formatBuddhistDate(activeProfile.lastBackupAt.slice(0, 10))
-                  : 'ยังไม่เคยสำรอง'}
-              </p>
-            </div>
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-              <span className="text-slate-500">ช่วงวันที่เอกสารในฐานข้อมูล</span>
-              <p className="font-bold text-sm mt-1">
-                {activeProfile.earliestDocumentDate
-                  ? `${formatBuddhistDate(activeProfile.earliestDocumentDate)} – ${formatBuddhistDate(
-                      activeProfile.latestDocumentDate || ''
-                    )}`
-                  : 'ยังไม่มีเอกสาร'}
-              </p>
-            </div>
-          </div>
-
-          {/* Switch or Create Profile */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-slate-200 dark:border-slate-800">
-            <div className="space-y-3">
-              <h3 className="font-bold text-sm">สลับโปรไฟล์ฐานข้อมูล (Multiple Business Profiles)</h3>
-              <div className="space-y-2">
-                {profiles.map((p) => (
-                  <div
-                    key={p.id}
-                    className={`p-3 border rounded-lg flex items-center justify-between ${
-                      p.id === activeProfile.id
-                        ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/30'
-                        : 'border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <div>
-                      <p className="font-bold">{p.name}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {p.shopName} · {p.totalDocuments} เอกสาร
-                      </p>
-                    </div>
-                    {p.id === activeProfile.id ? (
-                      <span className="text-blue-600 font-bold">กำลังใช้งาน</span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSwitchProfile(p.id);
-                          setFeedbackMsg(`สลับฐานข้อมูลไปยังโปรไฟล์ ${p.name} เรียบร้อยแล้ว`);
-                        }}
-                        className="px-3 py-1.5 bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 rounded-md font-medium"
-                      >
-                        เปิดฐานข้อมูลนี้
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <h3 className="font-bold text-sm">สร้างฐานข้อมูลใหม่ (แยกโปรไฟล์ร้านค้า/สาขาอิสระ)</h3>
+          {/* Default Print Layout (5 A4 Portrait layouts, recommended: A4 แนวตั้ง ต้นฉบับบน / สำเนาล่าง) */}
+          <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-xl space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
               <div>
-                <label className="block font-medium mb-1">รหัส/ชื่อโปรไฟล์ใหม่</label>
-                <input
-                  type="text"
-                  placeholder="เช่น Branch_2 หรือ Shop_2570"
-                  value={newProfileName}
-                  onChange={(e) => setNewProfileName(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block font-medium mb-1">ชื่อร้านค้าในโปรไฟล์ใหม่</label>
-                <input
-                  type="text"
-                  placeholder="เช่น สยามโมบาย สาขา 2"
-                  value={newProfileShopName}
-                  onChange={(e) => setNewProfileShopName(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                />
-              </div>
-              <button
-                type="button"
-                disabled={!newProfileName.trim()}
-                onClick={() => {
-                  try {
-                    onCreateProfile(newProfileName, newProfileShopName || newProfileName);
-                    setNewProfileName('');
-                    setNewProfileShopName('');
-                    setFeedbackMsg('สร้างและสลับไปยังโปรไฟล์ฐานข้อมูลใหม่เรียบร้อยแล้ว');
-                  } catch (err) {
-                    setErrorMsg(err instanceof Error ? err.message : 'สร้างโปรไฟล์ไม่สำเร็จ');
-                  }
-                }}
-                className="px-4 py-2 font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-40"
-              >
-                สร้างฐานข้อมูลใหม่
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Tab 7: INTEGRATED BACKUP & RESTORE MANAGER (Sections 35–39) */}
-      {activeTab === 'BACKUP_RESTORE' && (
-        <div className="space-y-6 text-xs">
-          <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <HardDriveDownload className="w-5 h-5 text-blue-600" />
-                <span>ระบบสำรองข้อมูลอัตโนมัติและสำรองข้อมูลทันที (Integrated Backup Manager)</span>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleManualBackupAndDownload}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
-              >
-                <Download className="w-4 h-4" />
-                สำรองข้อมูลทันที (สร้างไฟล์ .ZIP พร้อม Manifest & Checksum)
-              </button>
-            </div>
-
-            {form.backupDestinationType === 'LOCAL_DISK' && (
-              <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 rounded-lg flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>
-                  คำแนะนำความปลอดภัย: ตำแหน่งสำรองข้อมูลปัจจุบันอยู่ในดิสก์เดียวกับฐานข้อมูลหลัก แนะนำให้เก็บไฟล์สำรองอย่างน้อย 1 ชุดไว้ใน External HDD, USB หรือโฟลเดอร์ Cloud Sync
-                </span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div>
-                <label className="block font-medium mb-1">ประเภทปลายทางจัดเก็บไฟล์สำรอง (9 รูปแบบ)</label>
-                <select
-                  value={form.backupDestinationType}
-                  onChange={(e) => {
-                    const val = e.target.value as ShopSettings['backupDestinationType'];
-                    setForm({ ...form, backupDestinationType: val });
-                    onSaveSettings({ backupDestinationType: val });
-                  }}
-                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                <label
+                  htmlFor="default-print-layout-select"
+                  className="block text-xs font-bold text-slate-800 mb-1"
                 >
-                  <option value="LOCAL_DISK">1. ดิสก์ในเครื่อง (Local Disk)</option>
-                  <option value="SEPARATE_DISK">2. ฮาร์ดดิสก์ลูกที่สองในเครื่อง (Separate Internal Disk)</option>
-                  <option value="EXTERNAL_HDD">3. ฮาร์ดดิสก์พกพา (External Hard Drive)</option>
-                  <option value="USB_STORAGE">4. แฟลชไดรฟ์ (USB Storage)</option>
-                  <option value="NETWORK_SHARE">5. โฟลเดอร์แชร์ในเครือข่าย (Network Shared Folder)</option>
-                  <option value="NAS">6. อุปกรณ์จัดเก็บข้อมูลเครือข่าย (NAS Archive Folder)</option>
-                  <option value="GOOGLE_DRIVE_SYNC">7. โฟลเดอร์ Google Drive ในเครื่อง (Local Sync)</option>
-                  <option value="ONEDRIVE_SYNC">8. โฟลเดอร์ OneDrive ในเครื่อง (Local Sync)</option>
-                  <option value="DROPBOX_SYNC">9. โฟลเดอร์ Dropbox ในเครื่อง (Local Sync)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium mb-1">ตารางสำรองข้อมูลอัตโนมัติ</label>
-                <select
-                  value={form.autoBackupFrequency}
-                  onChange={(e) => {
-                    const val = e.target.value as ShopSettings['autoBackupFrequency'];
-                    setForm({ ...form, autoBackupFrequency: val });
-                    onSaveSettings({ autoBackupFrequency: val });
-                  }}
-                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                >
-                  <option value="DAILY">รายวัน (เก็บย้อนหลัง {form.retentionDailyDays} วัน)</option>
-                  <option value="WEEKLY">รายสัปดาห์ (เก็บย้อนหลัง {form.retentionWeeklyWeeks} สัปดาห์)</option>
-                  <option value="MONTHLY">รายเดือน (เก็บย้อนหลัง {form.retentionMonthlyMonths} เดือน)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium mb-1">เวลาสำรองอัตโนมัติ (พร้อม Catch-up เมื่อเปิดเครื่อง)</label>
-                <input
-                  type="time"
-                  value={form.autoBackupTime}
-                  onChange={(e) => {
-                    setForm({ ...form, autoBackupTime: e.target.value });
-                    onSaveSettings({ autoBackupTime: e.target.value });
-                  }}
-                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                />
-              </div>
-            </div>
-
-            {/* Backup History Table */}
-            <div className="pt-2">
-              <h3 className="font-bold mb-2">ประวัติการสำรองข้อมูล (Backup History & Verification)</h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                      <th className="py-2 pr-3">ชื่อไฟล์สำรองข้อมูล</th>
-                      <th className="py-2 px-3">ประเภท</th>
-                      <th className="py-2 px-3">จำนวนข้อมูล</th>
-                      <th className="py-2 px-3">การตรวจสอบ</th>
-                      <th className="py-2 pl-3 text-right">ป้องกันการลบอัตโนมัติ</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {backupHistory.map((bk) => (
-                      <tr key={bk.id}>
-                        <td className="py-2.5 pr-3 font-mono font-semibold text-blue-600">
-                          {bk.fileName}
-                        </td>
-                        <td className="py-2.5 px-3">{bk.triggerType}</td>
-                        <td className="py-2.5 px-3 tabular-nums">
-                          {bk.documentCount} เอกสาร · {bk.customerCount} ลูกค้า
-                        </td>
-                        <td className="py-2.5 px-3 text-emerald-600 font-medium">
-                          {bk.verified ? 'Checksum Verified (OK)' : 'รอตรวจสอบ'}
-                        </td>
-                        <td className="py-2.5 pl-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => onToggleBackupProtection(bk.id)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border ${
-                              bk.isProtected
-                                ? 'border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
-                                : 'border-slate-300 text-slate-600'
-                            }`}
-                          >
-                            {bk.isProtected ? (
-                              <>
-                                <Lock className="w-3 h-3" /> ป้องกันการลบแล้ว
-                              </>
-                            ) : (
-                              <>
-                                <Unlock className="w-3 h-3" /> ปกติ
-                              </>
-                            )}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
-          {/* Integrated Restore Manager (Section 39) */}
-          <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-4">
-            <h3 className="text-sm font-bold">
-              กู้คืนข้อมูลและย้ายเครื่องคอมพิวเตอร์ (Integrated Restore & Computer Migration)
-            </h3>
-            <p className="text-slate-500">
-              ระบบจะสร้างไฟล์สำรองข้อมูลความปลอดภัย (Safety Backup) ของข้อมูลปัจจุบันโดยอัตโนมัติก่อนทับข้อมูล และตรวจสอบความสมบูรณ์ของ Manifest รวมถึงซิงค์ลำดับเลขที่เอกสาร
-            </p>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
-              <div>
-                <label className="block font-medium mb-1">รูปแบบการกู้คืนข้อมูล</label>
-                <select
-                  value={restoreTargetMode}
-                  onChange={(e) =>
-                    setRestoreTargetMode(e.target.value as 'CURRENT' | 'NEW_PROFILE')
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                >
-                  <option value="CURRENT">กู้คืนทับโปรไฟล์ปัจจุบัน (พร้อมสำรองข้อมูลเดิมอัตโนมัติ)</option>
-                  <option value="NEW_PROFILE">กู้คืนเป็นโปรไฟล์ฐานข้อมูลใหม่ (ปลอดภัยสูงสุด)</option>
-                </select>
-              </div>
-
-              {restoreTargetMode === 'NEW_PROFILE' && (
-                <div>
-                  <label className="block font-medium mb-1">ชื่อโปรไฟล์ใหม่สำหรับข้อมูลที่กู้คืน</label>
-                  <input
-                    type="text"
-                    placeholder="เช่น Migrated_PC2"
-                    value={restoreNewProfileName}
-                    onChange={(e) => setRestoreNewProfileName(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="inline-flex items-center gap-2 px-4 py-2.5 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer">
-                  <Upload className="w-4 h-4" />
-                  <span>เลือกไฟล์สำรองข้อมูล (.ZIP หรือ .JSON) เพื่อกู้คืน</span>
-                  <input
-                    type="file"
-                    accept=".zip,.json"
-                    onChange={handleRestoreFileUpload}
-                    className="hidden"
-                  />
+                  รูปแบบการพิมพ์เริ่มต้น (5 รูปแบบ A4 แนวตั้ง)
                 </label>
+                <select
+                  id="default-print-layout-select"
+                  value={selectableLayout}
+                  onChange={(e) => {
+                    const mode = e.target.value as PrintLayoutMode;
+                    const spec = PRINT_LAYOUT_SPECS[mode];
+                    setFormState({
+                      ...formState,
+                      printLayout: mode,
+                      paperSize: spec.pageSize,
+                      orientation: spec.orientation,
+                    });
+                  }}
+                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm font-semibold bg-white"
+                >
+                  {PRINT_LAYOUT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.labelTh}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="text-xs text-slate-700 bg-white p-3 rounded-lg border border-blue-100 space-y-1">
+                <div className="font-bold text-blue-900">
+                  {selectedLayoutSpec.labelTh} ({selectedLayoutSpec.sheetWidthMm} ×{' '}
+                  {selectedLayoutSpec.sheetHeightMm} มม.)
+                </div>
+                <p className="text-slate-600">{selectedLayoutSpec.shortDescTh}</p>
               </div>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Tab 8: OFFLINE UPDATE MANAGER (Sections 41–44) */}
-      {activeTab === 'OFFLINE_UPDATE' && (
-        <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-2 text-sm font-bold">
-              <RefreshCw className="w-5 h-5 text-blue-600" />
-              <span>อัปเดตโปรแกรมแบบ Offline และการกู้คืนอัตโนมัติ (Offline Update Manager)</span>
-            </div>
-            <span className="font-mono text-slate-500">
-              Trusted Public Key ID: {TRUSTED_RELEASE_PUBLIC_KEY_ID}
-            </span>
+            {isLegacyLayoutStored && (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                ระบบยังคงรองรับการเปิดไฟล์ PDF เก่าที่เคยสร้างไว้ก่อนหน้านี้ แต่รูปแบบการพิมพ์ใหม่ทั้งหมดใช้กระดาษ A4 แนวตั้ง 5 รูปแบบด้านบน
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-              <span className="text-slate-500">เวอร์ชันโปรแกรมปัจจุบัน</span>
-              <p className="text-base font-bold font-mono mt-1">
-                V{activeProfile.applicationVersion} (Windows x64)
-              </p>
-            </div>
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-              <span className="text-slate-500">เวอร์ชันโครงสร้างฐานข้อมูล (SQLite Schema)</span>
-              <p className="text-base font-bold font-mono mt-1">
-                Schema v{activeProfile.schemaVersion}
-              </p>
-            </div>
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-              <span className="text-slate-500">โปรแกรมจัดการอัปเดตแยกอิสระ</span>
-              <p className="text-base font-bold font-mono mt-1">Updater/MiniTaxUpdater.exe</p>
-            </div>
-          </div>
-
-          {/* Sample Update Package Generators for Interactive Verification */}
-          <div className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
-            <h3 className="font-bold">
-              ทดสอบระบบตรวจสอบลายเซ็นดิจิทัลและความปลอดภัยแพ็กเกจอัปเดต (Offline Package Verifier)
-            </h3>
-            <p className="text-slate-500">
-              คุณสามารถดาวน์โหลดไฟล์แพ็กเกจอัปเดตตัวอย่างด้านล่าง แล้วอัปโหลดกลับมาเพื่อทดสอบการตรวจสอบลายเซ็นดิจิทัล (manifest.sig) การตรวจจับไฟล์ถูกแก้ไข (Tampered) และการป้องกันการลดเวอร์ชัน (Downgrade)
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => downloadSampleOfflineUpdateZip('VALID_SIGNED')}
-                className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-medium hover:bg-slate-100"
-              >
-                1. ดาวน์โหลดแพ็กเกจ V1.1.0 ที่ลงนามถูกต้อง (.zip)
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadSampleOfflineUpdateZip('TAMPERED')}
-                className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-medium hover:bg-slate-100"
-              >
-                2. ดาวน์โหลดแพ็กเกจที่ไฟล์ถูกดัดแปลง (Tampered .zip)
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadSampleOfflineUpdateZip('DOWNGRADE')}
-                className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-medium hover:bg-slate-100"
-              >
-                3. ดาวน์โหลดแพ็กเกจลดเวอร์ชัน V0.9.0 (Downgrade .zip)
-              </button>
-            </div>
-
-            <div className="pt-2">
-              <label className="inline-flex items-center gap-2 px-4 py-2.5 font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer">
-                <Upload className="w-4 h-4" />
-                <span>เลือกไฟล์แพ็กเกจอัปเดต (MiniTax_Update_V1.1.0.zip) เพื่อตรวจสอบ</span>
-                <input
-                  type="file"
-                  accept=".zip"
-                  onChange={handleUpdatePackageUpload}
-                  className="hidden"
-                />
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                สถานะจดทะเบียนภาษีมูลค่าเพิ่ม (VAT)
               </label>
+              <select
+                value={formState.isVatRegistered ? 'YES' : 'NO'}
+                onChange={(e) =>
+                  setFormState({ ...formState, isVatRegistered: e.target.value === 'YES' })
+                }
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              >
+                <option value="YES">จดทะเบียน VAT 7%</option>
+                <option value="NO">ไม่ได้จดทะเบียน VAT</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                อัตราภาษีมูลค่าเพิ่ม (%)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                value={formState.defaultVatRate}
+                onChange={(e) =>
+                  setFormState({ ...formState, defaultVatRate: Number(e.target.value) || 7 })
+                }
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                วิธีคำนวณราคาสินค้าเริ่มต้น
+              </label>
+              <select
+                value={formState.defaultPricingMode}
+                onChange={(e) =>
+                  setFormState({
+                    ...formState,
+                    defaultPricingMode: e.target.value as 'INCLUSIVE' | 'EXCLUSIVE',
+                  })
+                }
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              >
+                <option value="INCLUSIVE">ราคารวม VAT แล้ว</option>
+                <option value="EXCLUSIVE">ราคาก่อน VAT (แยก VAT)</option>
+              </select>
             </div>
           </div>
 
-          {inspectedUpdatePkg && (
-            <div
-              className={`p-4 border rounded-xl space-y-3 ${
-                inspectedUpdatePkg.valid
-                  ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30'
-                  : 'border-red-300 bg-red-50/70 dark:bg-red-950/30'
-              }`}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                รูปแบบเลขรันเอกสาร
+              </label>
+              <select
+                value={formState.numberingMode}
+                onChange={(e) =>
+                  setFormState({
+                    ...formState,
+                    numberingMode: e.target.value as 'ANNUAL' | 'MONTHLY' | 'CONTINUOUS',
+                  })
+                }
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              >
+                <option value="ANNUAL">รันเลขรายปี พ.ศ.</option>
+                <option value="MONTHLY">รันเลขรายเดือน พ.ศ.</option>
+                <option value="CONTINUOUS">รันเลขต่อเนื่อง</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                เครื่องพิมพ์เริ่มต้น
+              </label>
+              <input
+                type="text"
+                value={formState.printerName}
+                onChange={(e) =>
+                  setFormState({ ...formState, printerName: e.target.value })
+                }
+                placeholder="เครื่องพิมพ์เริ่มต้นของระบบ (A4)"
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                จำนวนสำเนาเริ่มต้นต่อการพิมพ์
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={5}
+                value={formState.defaultCopies}
+                onChange={(e) =>
+                  setFormState({
+                    ...formState,
+                    defaultCopies: Math.max(1, Number(e.target.value) || 2),
+                  })
+                }
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          {/* Document prefixes */}
+          <div>
+            <div className="text-xs font-bold text-slate-700 mb-2">
+              อักษรย่อเลขที่เอกสาร (Document Numbering)
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {(Object.keys(DOCUMENT_TYPE_LABELS_TH) as DocumentType[]).map((code) => (
+                <div
+                  key={code}
+                  className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2"
+                >
+                  <span className="text-xs text-slate-700 font-medium truncate">
+                    {DOCUMENT_TYPE_LABELS_TH[code].shortLabel}
+                  </span>
+                  <input
+                    type="text"
+                    value={formState.prefixes[code]}
+                    onChange={(e) =>
+                      setFormState({
+                        ...formState,
+                        prefixes: {
+                          ...formState.prefixes,
+                          [code]: e.target.value.toUpperCase(),
+                        },
+                      })
+                    }
+                    className="w-20 px-2 py-1 border border-slate-300 rounded text-xs font-mono text-center bg-white"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-3 border-t border-slate-100">
+            <button
+              type="submit"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-xs"
             >
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-sm">
-                  ผลการตรวจสอบแพ็กเกจ: {inspectedUpdatePkg.fileName} (Target: V
-                  {inspectedUpdatePkg.manifest.targetApplicationVersion})
-                </span>
+              <Save className="w-4 h-4" />
+              บันทึกตั้งค่าเอกสารและการพิมพ์
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* =====================================================================
+          GROUP 3 — สำรองและกู้คืนข้อมูล
+         ===================================================================== */}
+      {activeGroup === 'BACKUP_RESTORE' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">ศูนย์สำรองและกู้คืนข้อมูล</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                สำรองฐานข้อมูล ไฟล์ใบกำกับภาษี PDF ไฟล์แนบ และการตั้งค่าทั้งหมดเป็นไฟล์ ZIP พร้อมตรวจสอบ SHA-256
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="text-xs text-slate-500">สำรองข้อมูลอัตโนมัติ</div>
+              <div className="mt-1.5 flex items-center justify-between">
                 <span
-                  className={`font-bold ${
-                    inspectedUpdatePkg.valid ? 'text-emerald-700' : 'text-red-700'
+                  className={`text-sm font-bold ${
+                    formState.autoBackupEnabled ? 'text-emerald-700' : 'text-slate-600'
                   }`}
                 >
-                  {inspectedUpdatePkg.valid
-                    ? 'ผ่านการตรวจสอบลายเซ็นดิจิทัลและ Checksum'
-                    : 'ปฏิเสธแพ็กเกจอัปเดต'}
+                  {formState.autoBackupEnabled ? 'เปิด' : 'ปิด'}
                 </span>
-              </div>
-
-              <pre className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded text-xs whitespace-pre-wrap font-sans">
-                {inspectedUpdatePkg.manifest.releaseNotesTh}
-              </pre>
-
-              {!inspectedUpdatePkg.valid && (
-                <ul className="list-disc pl-5 text-red-700 dark:text-red-300 space-y-1">
-                  {inspectedUpdatePkg.errors.map((e, idx) => (
-                    <li key={idx}>{e}</li>
-                  ))}
-                </ul>
-              )}
-
-              {inspectedUpdatePkg.valid && (
                 <button
                   type="button"
-                  onClick={handleExecuteSimulatedOfflineUpdate}
-                  className="px-4 py-2 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+                  onClick={() => {
+                    const updated = {
+                      ...formState,
+                      autoBackupEnabled: !formState.autoBackupEnabled,
+                    };
+                    setFormState(updated);
+                    onSaveSettings(updated);
+                  }}
+                  className="px-2.5 py-1 bg-white border border-slate-300 rounded-md text-xs font-semibold hover:bg-slate-100"
                 >
-                  ยืนยันสำรองข้อมูลอัตโนมัติและเริ่มขั้นตอนอัปเดตโปรแกรม
+                  สลับเปิด/ปิด
                 </button>
-              )}
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="text-xs text-slate-500">ตำแหน่งจัดเก็บ</div>
+              <div className="text-sm font-bold font-mono text-slate-900 mt-1.5 truncate">
+                {formState.backupDirectory || 'MiniTax/Backup'}
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="text-xs text-slate-500">สำรองล่าสุด</div>
+              <div className="text-sm font-bold text-slate-900 mt-1.5">
+                {lastSuccessBackup
+                  ? formatBuddhistDate(lastSuccessBackup.createdAt.slice(0, 10))
+                  : 'ยังไม่ได้สำรองข้อมูล'}
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="text-xs text-slate-500">สถานะการสำรองข้อมูล</div>
+              <div className="mt-1.5">
+                {lastSuccessBackup ? (
+                  <span className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-700">
+                    <CheckCircle2 className="w-4 h-4" />
+                    ข้อมูลปลอดภัย
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-sm font-bold text-amber-700">
+                    <AlertTriangle className="w-4 h-4" />
+                    ควรสำรองข้อมูลทันที
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 p-4 bg-slate-50 border border-slate-200 rounded-xl">
+            <span className="text-xs font-bold text-slate-700">
+              ความถี่การสำรองข้อมูลอัตโนมัติ:
+            </span>
+            {(
+              [
+                { id: 'DAILY', label: 'รายวัน (เมื่อเปิด/ปิดโปรแกรม)' },
+                { id: 'WEEKLY', label: 'รายสัปดาห์' },
+                { id: 'MONTHLY', label: 'รายเดือน' },
+              ] as { id: 'DAILY' | 'WEEKLY' | 'MONTHLY'; label: string }[]
+            ).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => {
+                  const updated = { ...formState, autoBackupFrequency: s.id };
+                  setFormState(updated);
+                  onSaveSettings(updated);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                  formState.autoBackupFrequency === s.id
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white text-slate-700 border-slate-300'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                onBackupNow();
+                showSavedToast('สร้างไฟล์สำรองข้อมูล ZIP ครบชุดเรียบร้อยแล้ว');
+              }}
+              className="inline-flex items-center gap-2 px-5 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-xs transition-colors"
+            >
+              <HardDriveDownload className="w-4 h-4" />
+              สำรองข้อมูลทันที
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSelectBackupFolder}
+              className="inline-flex items-center gap-2 px-4 py-3 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl text-sm font-semibold transition-colors"
+            >
+              <FolderOpen className="w-4 h-4 text-slate-600" />
+              เลือกโฟลเดอร์
+            </button>
+
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".zip,.json"
+              onChange={handleRestoreFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => restoreInputRef.current?.click()}
+              className="inline-flex items-center gap-2 px-4 py-3 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl text-sm font-semibold transition-colors"
+            >
+              <Upload className="w-4 h-4 text-slate-600" />
+              กู้คืนข้อมูล (.zip / .json)
+            </button>
+          </div>
+
+          {restoreError && (
+            <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs font-medium">
+              {restoreError}
             </div>
           )}
 
-          {updateHistory.length > 0 && (
-            <div className="pt-2">
-              <h4 className="font-bold mb-2">ประวัติการอัปเดตและกู้คืน (Update & Rollback Journal)</h4>
+          {stagedBackup && (
+            <div className="p-5 bg-amber-50 border border-amber-300 rounded-xl space-y-3">
+              <div className="font-bold text-sm text-amber-950">
+                ผ่านการตรวจสอบ SHA-256 — ตรวจสอบข้อมูลก่อนยืนยันการกู้คืน ({stagedBackup.fileName})
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-amber-900">
+                <div className="bg-white/80 p-3 rounded-lg border border-amber-200">
+                  วันที่สำรองข้อมูล:{' '}
+                  <strong>{formatBuddhistDate(stagedBackup.backupDate)}</strong>
+                </div>
+                <div className="bg-white/80 p-3 rounded-lg border border-amber-200">
+                  จำนวนเอกสาร: <strong>{stagedBackup.docCount} ฉบับ</strong>
+                </div>
+                <div className="bg-white/80 p-3 rounded-lg border border-amber-200">
+                  ตรวจสอบไฟล์ครบถ้วน: <strong>{stagedBackup.verifiedFileCount} รายการ</strong>
+                </div>
+              </div>
+              <p className="text-xs text-amber-800">
+                * ระบบจะสำรองข้อมูลปัจจุบันเก็บไว้ให้อัตโนมัติ 1 ชุด และซิงค์เลขที่เอกสารเพื่อป้องกันเลขซ้ำหลังกู้คืน
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleConfirmRestore}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold"
+                >
+                  ยืนยันการกู้คืนข้อมูล
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStagedBackup(null)}
+                  className="px-4 py-2 bg-white border border-amber-300 text-amber-900 rounded-lg text-xs font-semibold"
+                >
+                  ยกเลิก
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =====================================================================
+          GROUP 4 — อัปเดตโปรแกรม (GitHub Releases + Offline ZIP + Rollback)
+         ===================================================================== */}
+      {activeGroup === 'APP_UPDATE' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5">
+          <div className="border-b border-slate-100 pb-4">
+            <h2 className="text-base font-bold text-slate-900">อัปเดตโปรแกรม</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              ตรวจสอบเวอร์ชันใหม่จาก GitHub Releases หรือเลือกไฟล์อัปเดต ZIP แบบออฟไลน์ พร้อมตรวจสอบลายเซ็นดิจิทัล Ed25519
+            </p>
+          </div>
+
+          {!signingConfigured && (
+            <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-3 text-xs text-amber-950">
+              <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold">
+                  ปิดการติดตั้งอัปเดตจริงไว้ชั่วคราว (ยังไม่ได้ตั้งค่ากุญแจตรวจสอบลายเซ็นรุ่นผลิตจริง)
+                </div>
+                <p className="text-amber-800">
+                  เพื่อความปลอดภัยของฐานข้อมูลร้านค้า ระบบจะตรวจสอบความสมบูรณ์ของแพ็กเกจและลายเซ็นดิจิทัล Ed25519 จริงเท่านั้น หากยังไม่มีกุญแจสาธารณะที่เชื่อถือได้ ระบบจะปฏิเสธการติดตั้งจริงและไม่จำลองผลสำเร็จ
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Version & Release Notes Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="text-xs text-slate-500">เวอร์ชันปัจจุบัน</div>
+              <div className="text-lg font-bold font-mono text-slate-900 mt-1">
+                MiniTax Lite V{MINITAX_APP_VERSION}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Schema ฐานข้อมูล v{MINITAX_SCHEMA_VERSION}
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="text-xs text-slate-500">เวอร์ชันใหม่</div>
+              <div className="text-lg font-bold font-mono text-slate-900 mt-1">
+                {githubRelease?.latestVersion
+                  ? `V${githubRelease.latestVersion}`
+                  : zipVerification?.manifest?.targetApplicationVersion
+                  ? `V${zipVerification.manifest.targetApplicationVersion}`
+                  : 'รอตรวจสอบ'}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {githubRelease?.hasNewerVersion
+                  ? 'พบเวอร์ชันใหม่ที่พร้อมให้ตรวจสอบ'
+                  : githubRelease?.ok
+                  ? 'ใช้งานเวอร์ชันล่าสุดแล้ว'
+                  : 'ตรวจสอบจาก GitHub Releases หรือไฟล์ ZIP'}
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="text-xs text-slate-500">รายละเอียดการอัปเดต</div>
+              <div className="text-xs text-slate-700 mt-1 leading-relaxed line-clamp-3">
+                {zipVerification?.manifest?.releaseNotesTh ||
+                  githubRelease?.releaseNotesTh ||
+                  'รองรับเลขที่สัญญา, การพิมพ์ 9 รูปแบบ (แนะนำ A4 แนวตั้ง ต้นฉบับบน / สำเนาล่าง), ชุดบำรุงรักษา SAM-DEV V1.3 และความปลอดภัยการสำรองข้อมูล'}
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Actions: Check Online (GitHub Releases) + Select Local Update ZIP */}
+          <div className="p-5 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={checkingGithub}
+                onClick={() => void handleCheckGithubRelease()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-xl text-xs font-bold"
+              >
+                <Globe className="w-4 h-4" />
+                {checkingGithub ? 'กำลังตรวจสอบ...' : 'ตรวจสอบและอัปเดต'}
+              </button>
+
+              <input
+                ref={updateInputRef}
+                type="file"
+                accept=".zip"
+                onChange={(e) => void handleSelectUpdatePackage(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => updateInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold"
+              >
+                <Upload className="w-4 h-4" />
+                เลือกไฟล์อัปเดต ZIP
+              </button>
+            </div>
+
+            {githubRelease && (
+              <div
+                className={`p-3.5 rounded-lg border text-xs ${
+                  githubRelease.ok
+                    ? 'bg-white border-slate-200 text-slate-800'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <div className="font-bold">
+                  แหล่งตรวจสอบ: {githubRelease.repo}
+                </div>
+                {githubRelease.errorTh ? (
+                  <p className="mt-1">{githubRelease.errorTh}</p>
+                ) : (
+                  <p className="mt-1">
+                    พบ Release: {githubRelease.releaseName} (V{githubRelease.latestVersion}){' '}
+                    {githubRelease.updateZipName ? `· ไฟล์แพ็กเกจ: ${githubRelease.updateZipName}` : ''}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {selectedUpdateFile && zipVerification && (
+              <div
+                className={`p-4 rounded-xl border text-xs space-y-2 ${
+                  zipVerification.valid
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                    : 'bg-rose-50 border-rose-300 text-rose-950'
+                }`}
+              >
+                <div className="font-bold flex items-center gap-2">
+                  {zipVerification.valid ? (
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-rose-600" />
+                  )}
+                  <span>
+                    ไฟล์ที่เลือก: {selectedUpdateFile} (SHA-256: {zipVerification.packageSha256.slice(0, 16)}...)
+                  </span>
+                </div>
+
+                {zipVerification.errors.length > 0 ? (
+                  <ul className="list-disc pl-5 space-y-0.5 text-rose-800">
+                    {zipVerification.errors.map((err, i) => (
+                      <li key={i}>{err}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="space-y-2">
+                    <p>
+                      ผ่านการตรวจสอบ SHA-256 และลายเซ็นดิจิทัล Ed25519 (เป้าหมาย V
+                      {zipVerification.manifest?.targetApplicationVersion})
+                    </p>
+                    <p className="text-emerald-800">
+                      พร้อมสำหรับโปรแกรมติดตั้งแยก (System/MiniTaxUpdater.exe) โดยจะสำรองฐานข้อมูลก่อนอัปเดตอัตโนมัติ
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Rollback Section */}
+          <div className="border-t border-slate-100 pt-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <RotateCcw className="w-4 h-4 text-slate-600" />
+                ย้อนกลับเวอร์ชัน (Rollback — เฉพาะไฟล์โปรแกรม ไม่ทับฐานข้อมูล)
+              </h3>
+            </div>
+
+            {rollbackCandidates.length === 0 ? (
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
+                ยังไม่มีชุดสำรองโปรแกรมเวอร์ชันก่อนหน้าใน System/Recovery/ (จะถูกสร้างอัตโนมัติเมื่อมีการอัปเดตจริง)
+              </div>
+            ) : (
               <div className="space-y-2">
-                {updateHistory.map((u) => (
+                {rollbackCandidates.map((cand) => (
                   <div
-                    key={u.id}
-                    className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg flex items-center justify-between"
+                    key={cand.id}
+                    className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs"
                   >
                     <div>
-                      <span className="font-mono font-bold">
-                        {u.packageName} ({u.fromVersion} → {u.toVersion})
+                      <span className="font-mono font-bold text-slate-900">V{cand.version}</span>{' '}
+                      <span className="text-slate-500">
+                        · สำรองเมื่อ {cand.backupDate.slice(0, 16).replace('T', ' ')}
                       </span>
-                      <p className="text-slate-600 dark:text-slate-400">{u.messageTh}</p>
+                      <div className="text-[11px] text-slate-600 mt-0.5">
+                        {cand.compatibilityMessageTh}
+                      </div>
                     </div>
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {u.executedAt.slice(0, 19).replace('T', ' ')}
+                    <button
+                      type="button"
+                      disabled={!cand.compatibleWithCurrentDb}
+                      className="px-3 py-1.5 bg-white border border-slate-300 disabled:opacity-50 rounded-lg font-semibold text-slate-700"
+                    >
+                      ย้อนกลับไปยัง V{cand.version}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Update History */}
+          <div className="border-t border-slate-100 pt-4 space-y-2">
+            <h3 className="text-xs font-bold text-slate-800">ประวัติการอัปเดต</h3>
+            {updateHistory.length === 0 ? (
+              <div className="text-xs text-slate-500">ยังไม่มีประวัติการอัปเดตในเครื่องนี้</div>
+            ) : (
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg text-xs">
+                {updateHistory.slice(0, 8).map((item) => (
+                  <div key={item.id} className="p-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-bold">{item.packageName}</span>{' '}
+                      <span className="text-slate-500">
+                        ({item.fromVersion} → {item.toVersion})
+                      </span>
+                      <div className="text-slate-600 mt-0.5">{item.messageTh}</div>
+                    </div>
+                    <span className="font-mono text-slate-400 shrink-0">
+                      {item.executedAt.slice(0, 16).replace('T', ' ')}
                     </span>
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
-      {/* Tab 10: ABOUT, THAI USER GUIDE & DEV/PROD CHECKLIST (Sections 48, 53, 56) */}
-      {activeTab === 'ABOUT' && (
-        <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-6 text-xs">
-          <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+      {/* =====================================================================
+          GROUP 5 — ตั้งค่าขั้นสูง (Collapsed by default)
+         ===================================================================== */}
+      {activeGroup === 'ADVANCED' && (
+        <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setIsAdvancedExpanded(!isAdvancedExpanded)}
+            className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-slate-50 transition-colors"
+          >
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                MiniTax Lite V1.0 — Mobile Shop Edition (Version 1.0.0)
+              <h2 className="text-base font-bold text-slate-900">
+                ตั้งค่าขั้นสูง (สำหรับผู้ดูแลระบบ / ตรวจสอบสุขภาพระบบ)
               </h2>
-              <p className="text-slate-500 mt-1">
-                ระบบออกใบกำกับภาษี ใบเสร็จรับเงิน และจัดการภาษีสำหรับร้านโทรศัพท์มือถือ (Offline-First • Portable Windows x64 • SQLite)
+              <p className="text-xs text-slate-500 mt-0.5">
+                ตรวจสุขภาพระบบ แหล่งอัปเดต GitHub ที่เชื่อถือได้ ความสมบูรณ์ฐานข้อมูล และรีสตาร์ทโปรแกรม
               </p>
             </div>
-            <ShieldCheck className="w-8 h-8 text-blue-600 shrink-0" />
-          </div>
+            {isAdvancedExpanded ? (
+              <ChevronUp className="w-5 h-5 text-slate-500" />
+            ) : (
+              <ChevronDown className="w-5 h-5 text-slate-500" />
+            )}
+          </button>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-2">
-              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">
-                คู่มือการใช้งานภาษาไทยฉบับย่อ (สำหรับเจ้าของร้านมือถือ)
-              </h3>
-              <ul className="list-disc pl-5 space-y-1.5 text-slate-700 dark:text-slate-300 leading-relaxed">
-                <li>
-                  <strong>ฐานข้อมูล minitax.db:</strong> ข้อมูลทั้งหมดถูกเก็บในไฟล์ SQLite ชื่อ{' '}
-                  <code>minitax.db</code> ภายในโฟลเดอร์ <code>UserData/Profiles/Default/Data/</code>{' '}
-                  ซึ่งแยกออกจากตัวโปรแกรม <code>Application/MiniTax.exe</code> อย่างเด็ดขาด
-                </li>
-                <li>
-                  <strong>ห้ามแก้ไขฐานข้อมูลโดยตรง:</strong> เพื่อความถูกต้องทางบัญชีและภาษี
-                  ห้ามใช้โปรแกรมแก้ไข SQLite ภายนอกแก้ไขเอกสารที่ออกเลขที่แล้วโดยตรง
-                  หากต้องการแก้ไขให้ใช้ขั้นตอนยกเลิกเอกสารหรือออกใบลดหนี้/ใบเพิ่มหนี้
-                </li>
-                <li>
-                  <strong>การค้นหา IMEI ย้อนหลัง:</strong> เข้าที่เมนู &ldquo;ประวัติเอกสาร&rdquo;
-                  แล้วพิมพ์หมายเลข IMEI 15 หลักในช่องค้นหา IMEI ด่วนเพื่อตรวจสอบประวัติการขายและเงื่อนไขรับประกันทันที
-                </li>
-                <li>
-                  <strong>การย้ายเครื่องคอมพิวเตอร์:</strong> สร้างไฟล์สำรองข้อมูล (.ZIP) จากเครื่องเดิม
-                  แล้วนำมากู้คืนที่เครื่องใหม่ผ่านเมนู &ldquo;สำรองและกู้คืนข้อมูล&rdquo;
-                  จากนั้นหยุดออกเอกสารจากเครื่องเดิมเพื่อไม่ให้เลขที่เอกสารชนกัน
-                </li>
-              </ul>
-            </div>
+          {isAdvancedExpanded && (
+            <div className="p-6 border-t border-slate-200 space-y-6 bg-slate-50/40">
+              {/* System Health Check Diagnostics */}
+              <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Activity className="w-4 h-4 text-blue-600" />
+                    <span className="text-xs font-bold text-slate-900">
+                      ผลการตรวจสุขภาพระบบ (System Health Check)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold ${
+                        healthReport.overallStatus === 'HEALTHY'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : healthReport.overallStatus === 'NEEDS_CHECK'
+                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      {healthReport.overallLabelTh}
+                    </span>
+                    {onRefreshHealth && (
+                      <button
+                        type="button"
+                        onClick={onRefreshHealth}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-md text-xs font-semibold text-slate-700"
+                      >
+                        ตรวจสุขภาพอีกครั้ง
+                      </button>
+                    )}
+                  </div>
+                </div>
 
-            <div className="space-y-2">
-              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">
-                ข้อกำหนดทางกฎหมายภาษีอากรและสถาปัตยกรรม (Section 48 & 56 Checklist)
-              </h3>
-              <ul className="list-disc pl-5 space-y-1.5 text-slate-700 dark:text-slate-300 leading-relaxed">
-                <li>
-                  <strong>อ้างอิงประมวลรัษฎากร:</strong> ตรวจสอบรายการในใบกำกับภาษีเต็มรูปแบบตามมาตรา 86/4,
-                  ใบกำกับภาษีอย่างย่อตามมาตรา 86/6, ใบเพิ่มหนี้ตามมาตรา 86/9 และใบลดหนี้ตามมาตรา 86/10
-                </li>
-                <li>
-                  <strong>ขอบเขตทางกฎหมาย:</strong> โปรแกรมนี้ช่วยจัดทำเอกสารและรายงานเพื่อเตรียมส่งให้สำนักงานบัญชี
-                  ไม่ใช่ระบบยื่นแบบ ภ.พ.30 อัตโนมัติ และไฟล์ PDF ปกติไม่ใช่ e-Tax Invoice
-                  ที่ลงลายมือชื่อดิจิทัลรับรองโดยกรมสรรพากร ร้านค้าอาจต้องจัดทำรายงานสินค้าและวัตถุดิบเพิ่มเติมตามที่กฎหมายกำหนด
-                </li>
-                <li>
-                  <strong>สถานะการทำงาน (Development Preview vs Windows Production):</strong>{' '}
-                  ในหน้าต่างตัวอย่างบนเว็บเบราว์เซอร์ ระบบใช้ Browser LocalStorage Adapter
-                  พร้อมข้อมูลสาธิตจำลอง ส่วนโค้ด Production สำหรับ Windows Desktop (Electron Main,
-                  Preload, SQLite Adapter <code>better-sqlite3</code>, และ{' '}
-                  <code>MiniTaxUpdater.exe</code>) อยู่ในโฟลเดอร์ <code>/electron</code> พร้อมสั่ง Build
-                  เป็นไฟล์ Portable EXE
-                </li>
-              </ul>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
+                    <div className="text-slate-500">ตำแหน่งฐานข้อมูล</div>
+                    <div className="font-mono font-bold text-slate-900 mt-0.5 truncate">
+                      {healthReport.databaseLocation}
+                    </div>
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
+                    <div className="text-slate-500">เวอร์ชัน / Schema</div>
+                    <div className="font-mono font-bold text-slate-900 mt-0.5">
+                      V{healthReport.applicationVersion} (Schema v{healthReport.schemaVersion})
+                    </div>
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
+                    <div className="text-slate-500">ข้อมูลในระบบ</div>
+                    <div className="font-semibold text-slate-900 mt-0.5">
+                      บิล {documents.length} • ลูกค้า {customers.length} • ภาษีซื้อ{' '}
+                      {purchaseVatRecords.length}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowHealthTechDetails((v) => !v)}
+                  className="text-xs font-semibold text-blue-600 hover:underline"
+                >
+                  {showHealthTechDetails
+                    ? 'ซ่อนรายละเอียดเชิงเทคนิค'
+                    : 'ดูรายละเอียดการตรวจสอบเชิงเทคนิค'}
+                </button>
+
+                {showHealthTechDetails && (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg text-xs">
+                    {healthReport.items.map((it) => (
+                      <div key={it.id} className="p-2.5 flex items-center justify-between gap-3">
+                        <div>
+                          <div className="font-semibold text-slate-800">{it.labelTh}</div>
+                          <div className="text-slate-600">{it.detailTh}</div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded font-semibold shrink-0 ${
+                            it.status === 'HEALTHY'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : it.status === 'NEEDS_CHECK'
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {it.status === 'HEALTHY'
+                            ? 'ปกติ'
+                            : it.status === 'NEEDS_CHECK'
+                            ? 'ตรวจสอบ'
+                            : 'ผิดพลาด'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Configurable Trusted GitHub Repository */}
+              <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-2">
+                <div className="text-xs font-bold text-slate-800">
+                  แหล่งตรวจสอบ GitHub Releases ที่เชื่อถือได้ (Trusted Repository)
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  ใช้เฉพาะสำหรับค้นหารุ่น Release อย่างเป็นทางการ การเปลี่ยนชื่อ Repository จะไม่ยกเว้นการตรวจสอบลายเซ็นดิจิทัล Ed25519
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={repoInput}
+                    onChange={(e) => setRepoInput(e.target.value)}
+                    placeholder="owner/repository"
+                    className="flex-1 min-w-[240px] px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveTrustedRepo}
+                    className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold"
+                  >
+                    บันทึก Repository
+                  </button>
+                </div>
+                {repoError && <p className="text-xs text-rose-600">{repoError}</p>}
+              </div>
+
+              {/* Safe Restart & Integrity Tools */}
+              <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-3">
+                <div className="text-xs font-bold text-slate-800">
+                  เครื่องมือบำรุงรักษาฐานข้อมูลและรีสตาร์ทโปรแกรม
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await onReconcileSequences();
+                        const res = await onRunIntegrityCheck();
+                        setDiagnosticResult(res.messageTh);
+                      } catch (err) {
+                        setDiagnosticResult(
+                          err instanceof Error ? err.message : 'ตรวจสอบฐานข้อมูลไม่สำเร็จ'
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    ตรวจสอบความสมบูรณ์ฐานข้อมูลและซิงค์เลขรันเอกสาร
+                  </button>
+
+                  {onRestartApp && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const msg = await onRestartApp();
+                        if (msg) setRestartNotice(msg);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-lg text-xs font-semibold"
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                      รีสตาร์ทโปรแกรม MiniTax
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onClearAllData();
+                      setDiagnosticResult(
+                        'ล้างข้อมูลทั้งหมดในระบบเรียบร้อยแล้ว (เริ่มนับเลขที่เอกสารใหม่ตั้งแต่ 0)'
+                      );
+                      showSavedToast('ล้างข้อมูลทั้งหมดเรียบร้อยแล้ว');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold"
+                  >
+                    ล้างข้อมูลทั้งหมด
+                  </button>
+                </div>
+
+                {diagnosticResult && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-medium">
+                    {diagnosticResult}
+                  </div>
+                )}
+
+                {restartNotice && (
+                  <div className="p-3 bg-blue-50 border border-blue-200 text-blue-900 rounded-lg text-xs font-medium">
+                    {restartNotice}
+                  </div>
+                )}
+              </div>
+
+              {/* Audit History (Recent 10 logs) */}
+              <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-2">
+                <div className="text-xs font-bold text-slate-800">
+                  ประวัติการทำงานของระบบล่าสุด (Audit History)
+                </div>
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 text-xs">
+                  {auditLogs.slice(0, 10).map((log) => (
+                    <div key={log.id} className="py-2 flex items-center justify-between gap-2">
+                      <span className="text-slate-700">{log.details}</span>
+                      <span className="text-slate-400 font-mono shrink-0">
+                        {log.timestamp.slice(0, 16).replace('T', ' ')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
     </div>

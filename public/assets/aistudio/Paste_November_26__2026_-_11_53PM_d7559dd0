@@ -1,0 +1,1371 @@
+# MASTER PROMPT
+# MINITAX LITE V1.0 — SIMPLE MOBILE SHOP EDITION
+
+SIMPLICITY FIRST • THAI FIRST • OFFLINE FIRST • REAL SQLITE • WINDOWS PORTABLE • AUTOMATIC BACKUP
+
+## 1. PROJECT OBJECTIVE
+
+Act as a Senior UX/UI Designer, Software Architect, Electron Engineer, SQLite Engineer, and QA Engineer.
+
+Inspect and improve the existing project:
+
+https://github.com/jk9krnvb6g-ai/MiniTax-Lite-V1.0-Mobile-Shop-Edition
+
+Do not create a new project.
+
+The current application is too complicated for a small mobile phone retail shop.
+
+The existing interface contains too many menus, options, technical settings, form fields, reports, and unnecessary decisions.
+
+Redesign the application around simplicity.
+
+The target user is a small shop owner or salesperson with limited computer and accounting knowledge.
+
+The application is NOT an ERP system.
+
+The application is NOT a full accounting system.
+
+The primary purpose is:
+
+- Issue tax invoices and receipts.
+- Search historical documents.
+- Print and reprint documents.
+- View sales summaries.
+- Prepare tax reports for accountants.
+- Automatically protect business data.
+
+The user should not need to understand SQLite, database schemas, migrations, cryptography, or application architecture.
+
+Complexity must remain inside the application, not inside the user experience.
+
+## 2. STRICT SCOPE CONTROL
+
+Implement only MiniTax Lite V1.0.
+
+Do not add:
+
+- Inventory management.
+- Purchase orders.
+- Sales orders.
+- Stock-in or stock-out.
+- Warehouse management.
+- Full accounting.
+- Profit and loss accounting.
+- Multi-user permission management.
+- Online synchronization.
+- Cloud database servers.
+- Subscription systems.
+- License activation.
+- AI integrations.
+- Unnecessary enterprise features.
+
+These features are reserved for future versions.
+
+Do not add unnecessary menus or configuration options.
+
+Preserve existing valid business data, financial logic, and useful features.
+
+Refactor or replace complicated UI components where necessary.
+
+Do not preserve poor UX merely because it already exists.
+
+## 3. IMPLEMENTATION STRATEGY
+
+This is ONE consolidated implementation request containing THREE sequential phases.
+
+PHASE 1 — SIMPLIFY UX/UI
+
+PHASE 2 — PRODUCTION CORE
+
+PHASE 3 — DATA PROTECTION AND WINDOWS RELEASE
+
+Complete each phase in order.
+
+Before starting the next phase:
+
+- Verify the previous phase.
+- Fix discovered errors.
+- Run available tests.
+- Record actual implementation status.
+- Preserve existing working functionality.
+
+Do not attempt uncontrolled changes across the entire project simultaneously.
+
+Do not stop after creating a visual mockup.
+
+Do not report simulated functionality as completed production functionality.
+
+---
+
+# PHASE 1 — SIMPLIFY UX/UI
+
+## 4. NEW APPLICATION DESIGN
+
+Redesign the application as a modern, lightweight Thai desktop application.
+
+Design principles:
+
+- Clean white or light gray background.
+- Blue as the primary action color.
+- Clear Thai typography.
+- Large readable buttons.
+- Comfortable spacing.
+- Minimal borders.
+- Simple tables.
+- Consistent layouts.
+- Clear visual hierarchy.
+- Minimal technical terminology.
+- Minimal decorative elements.
+- No unnecessary animations.
+- No excessive gradients.
+- No excessive cards.
+- No excessive dashboard widgets.
+
+Use Sarabun or Noto Sans Thai with appropriate bundled font licensing.
+
+Design primarily for Windows desktop screens.
+
+Support common resolutions including 1366×768 and 1920×1080.
+
+Avoid unnecessary horizontal scrolling.
+
+The interface must remain readable and usable at Windows display scaling of 100% and 125%.
+
+Use progressive disclosure.
+
+Show only commonly used fields and actions by default.
+
+Place advanced features inside collapsible sections or advanced settings.
+
+## 5. EXACTLY FIVE MAIN MENUS
+
+Replace the current seven-menu navigation with:
+
+1. หน้าหลัก
+2. ออกบิล
+3. ประวัติ
+4. รายงาน
+5. ตั้งค่า
+
+Do not create additional main navigation menus.
+
+Move customer management into document issuance and historical customer search.
+
+Move purchase VAT management into Reports.
+
+Move database management into Advanced Settings.
+
+Move credit notes and debit notes into historical document actions.
+
+Remove menu numbering.
+
+Remove long menu subtitles.
+
+Use simple icons and short Thai labels.
+
+## 6. HOME SCREEN
+
+The home screen must prioritize daily work.
+
+Display one prominent primary button:
+
+"+ ออกใบกำกับภาษี / ใบเสร็จ"
+
+Provide two secondary actions:
+
+- ค้นหาบิลเก่า
+- ดูยอดขาย
+
+Display only three primary summary values:
+
+- ยอดขายรวม
+- จำนวนบิล
+- ภาษีขาย
+
+Default period: Today.
+
+Allow switching between:
+
+- วันนี้
+- สัปดาห์นี้
+- เดือนนี้
+- ปีนี้
+
+Display the latest five documents.
+
+Each recent document should show:
+
+- Document number.
+- Customer or product summary.
+- Date.
+- Total amount.
+- Document status.
+
+Clicking a document opens its details.
+
+Do not display complex charts, tax reconciliation, database information, or technical system status on the home screen.
+
+Move detailed analytics into Reports.
+
+Display backup warnings only when action is required.
+
+## 7. SIMPLE DOCUMENT ISSUANCE
+
+Create a single-page document issuance workflow.
+
+The default workflow must be:
+
+1. Select document type.
+2. Enter customer information when required.
+3. Enter products or services.
+4. Confirm payment information.
+5. Preview and issue the document.
+
+Avoid multi-page forms.
+
+Avoid complicated document type cards.
+
+Use a simple dropdown for document types.
+
+Common document types:
+
+- ใบกำกับภาษี / ใบเสร็จรับเงิน
+- ใบกำกับภาษีเต็มรูปแบบ
+- ใบกำกับภาษีอย่างย่อ
+- ใบเสร็จรับเงิน
+
+Only show document types legally available to the configured business.
+
+Credit notes and debit notes must be created from an existing document in History.
+
+Remember the last commonly used eligible document type.
+
+Do not require the user to select VAT settings for every sale.
+
+Use shop defaults automatically.
+
+## 8. CUSTOMER INFORMATION
+
+Allow searching existing customers by:
+
+- Name.
+- Telephone number.
+- Tax ID.
+
+Allow entering a new customer directly without opening a separate customer management page.
+
+Show only fields required for the selected document type.
+
+Potential fields:
+
+- Customer name.
+- Address.
+- Tax ID.
+- Branch information.
+- Telephone number.
+
+Tax ID and branch requirements must depend on applicable tax rules and buyer category.
+
+Do not require unnecessary fields.
+
+For eligible abbreviated tax invoices, do not force customer registration.
+
+Provide an optional action:
+
+"บันทึกข้อมูลลูกค้าไว้ใช้ครั้งต่อไป"
+
+Do not force users to maintain a customer database before issuing a document.
+
+## 9. PRODUCT ENTRY
+
+The default product entry must contain only:
+
+- ชื่อสินค้า / บริการ
+- จำนวน
+- ราคาต่อหน่วย
+- ยอดรวม
+
+Default quantity: 1.
+
+Allow adding multiple product rows.
+
+Allow quick reuse of previously entered product descriptions without implementing inventory management.
+
+Provide an optional expandable section:
+
+"รายละเอียดสินค้าเพิ่มเติม"
+
+Inside this section, support:
+
+- Brand.
+- Model.
+- Storage capacity.
+- Color.
+- IMEI 1.
+- IMEI 2.
+- Serial number.
+- Warranty.
+- Product condition.
+- Notes.
+
+These fields must not be mandatory unless specifically required by a valid business rule.
+
+IMEI and serial numbers must be searchable later.
+
+Support multiple device identifiers when selling multiple phones in one document.
+
+Do not create a separate inventory module.
+
+## 10. PAYMENT AND VAT
+
+Use a default VAT rate of 7% as configured by the shop, subject to the applicable effective tax rate.
+
+Default retail price mode:
+
+VAT-inclusive pricing.
+
+Calculate VAT automatically.
+
+Example:
+
+Total price: 19,900.00 THB
+
+Tax base: 18,598.13 THB
+
+VAT: 1,301.87 THB
+
+Display a simple financial summary:
+
+- ราคาก่อน VAT
+- ภาษีมูลค่าเพิ่ม
+- ยอดชำระทั้งหมด
+
+Support optional discounts.
+
+Common payment methods:
+
+- เงินสด
+- เงินโอน
+- บัตรเครดิต
+- อื่น ๆ
+
+Allow unpaid or partially paid transactions when applicable.
+
+Do not issue a receipt representing payment that has not actually been received.
+
+Keep advanced tax and payment options collapsed.
+
+Do not remove legally required financial validation to simplify the interface.
+
+## 11. DOCUMENT ACTIONS
+
+Provide clear primary actions:
+
+- ดูตัวอย่าง
+- บันทึกและออกเอกสาร
+- ออกเอกสารและพิมพ์
+
+Allow saving a draft.
+
+A draft must not consume an official document number.
+
+Generate the official number automatically when issuing the document.
+
+After successful issuance, show:
+
+- Document number.
+- Total amount.
+- Print action.
+- PDF action.
+- Create next document action.
+
+Prevent duplicate issuance from repeated clicks.
+
+If printing fails, allow reprinting without issuing another document.
+
+## 12. HISTORY SCREEN
+
+Create a simple historical document screen.
+
+Provide one main search box:
+
+"ค้นหาเลขบิล ชื่อลูกค้า เบอร์โทร หรือ IMEI"
+
+Provide optional filters:
+
+- Date range.
+- Document type.
+- Document status.
+
+Default table columns:
+
+- เลขที่เอกสาร
+- วันที่
+- ลูกค้า
+- ยอดรวม
+- สถานะ
+- จัดการ
+
+Common row actions:
+
+- เปิดดู
+- พิมพ์
+- PDF
+
+Place uncommon actions inside an additional actions menu:
+
+- ยกเลิกเอกสาร
+- ออกใบลดหนี้
+- ออกใบเพิ่มหนี้
+- ดูเอกสารที่เกี่ยวข้อง
+
+Apply correct legal and financial validation to these actions.
+
+Allow historical documents to be opened across multiple years.
+
+Historical reprinting must preserve the original document number and issue date.
+
+## 13. REPORTS SCREEN
+
+Replace the overwhelming report menu with three report groups.
+
+### GROUP A — สรุปยอดขาย
+
+Support:
+
+- Daily.
+- Weekly.
+- Monthly.
+- Quarterly.
+- Yearly.
+- All years.
+- Custom date range.
+
+Display:
+
+- Gross sales.
+- Sales before VAT.
+- Output VAT.
+- Document count.
+- Sales trends.
+- Top products.
+- Top customers.
+
+Keep detailed statistics collapsed by default.
+
+### GROUP B — ภาษีซื้อและภาษีขาย
+
+Support:
+
+- Output VAT report.
+- Purchase VAT report.
+- Estimated net VAT.
+- Purchase VAT entry.
+- Purchase VAT attachments.
+
+Purchase VAT entry must remain simple.
+
+Do not implement purchase orders or stock management.
+
+### GROUP C — ส่งเอกสารให้สำนักงานบัญชี
+
+Allow selecting a month or year.
+
+Provide one primary action:
+
+"ส่งออกชุดเอกสารบัญชี"
+
+Generate a complete accountant package containing applicable reports, PDFs, Excel files, document registers, and purchase VAT attachments.
+
+Allow users to print or export individual reports.
+
+Do not show seventeen separate report buttons on the main screen.
+
+## 14. SETTINGS SCREEN
+
+Replace the existing ten settings tabs with five simple groups.
+
+### GROUP 1 — ข้อมูลร้านค้า
+
+- Shop name.
+- Registered business name.
+- Address.
+- Tax ID.
+- Branch.
+- Telephone.
+- Logo.
+
+### GROUP 2 — เอกสารและการพิมพ์
+
+- VAT registration status.
+- VAT rate.
+- Default price mode.
+- Document numbering.
+- Document template.
+- Printer.
+- Paper settings.
+
+Provide safe defaults.
+
+### GROUP 3 — สำรองและกู้คืนข้อมูล
+
+Show:
+
+- Automatic backup status.
+- Last successful backup.
+- Backup destination.
+- Backup now.
+- Restore backup.
+- Backup history.
+
+### GROUP 4 — อัปเดตโปรแกรม
+
+Show:
+
+- Current application version.
+- Select update file.
+- Update status.
+- Release notes.
+
+### GROUP 5 — ตั้งค่าขั้นสูง
+
+Place uncommon technical features here:
+
+- Database location.
+- Database profiles.
+- Database integrity.
+- Migration information.
+- Audit history.
+- Diagnostics.
+- Advanced backup retention.
+
+Keep this section collapsed by default.
+
+Do not display database terminology during normal retail operation.
+
+## 15. FIRST-TIME SETUP
+
+Replace the existing complex setup workflow with three steps.
+
+STEP 1 — ข้อมูลร้านค้า
+
+Enter legally required seller information.
+
+STEP 2 — ภาษีและเอกสาร
+
+Configure VAT registration, applicable VAT rate, document eligibility, and default numbering.
+
+STEP 3 — สำรองข้อมูล
+
+Enable automatic backup and select a backup folder.
+
+Provide a clear recommendation to use a separate physical drive or another safe storage destination.
+
+Allow backup destination configuration later with a visible warning.
+
+Do not require users to configure technical database options.
+
+After setup, open the home screen.
+
+## 16. PHASE 1 ACCEPTANCE CRITERIA
+
+- Exactly five main menus.
+- Exactly five settings groups.
+- Three first-time setup steps.
+- Three main report groups.
+- Simple single-page document issuance.
+- Optional device information.
+- Clear historical search.
+- No unnecessary technical terminology.
+- No unnecessary enterprise features.
+- Existing valid business data preserved.
+- Existing browser preview remains functional.
+
+Use synthetic data for preview testing only.
+
+Create a short UX implementation report before continuing.
+
+---
+
+# PHASE 2 — PRODUCTION CORE
+
+## 17. REAL DESKTOP ARCHITECTURE
+
+The existing application currently relies on Browser Repository and LocalStorage.
+
+Implement real production desktop storage.
+
+Technology:
+
+- React.
+- TypeScript.
+- Vite.
+- Electron.
+- SQLite using better-sqlite3 or another compatible implementation.
+- Secure Electron IPC.
+- Electron Builder.
+- ExcelJS or equivalent.
+- Native PDF generation and printing.
+
+Development browser preview:
+
+- LocalStorage.
+- Synthetic data.
+- Clearly labeled development mode.
+
+Windows production:
+
+- Real SQLite.
+- Real filesystem.
+- Real PDF files.
+- Real backup files.
+
+Never silently fall back to LocalStorage in production.
+
+Do not require a web server or internet connection.
+
+## 18. REPOSITORY INTEGRATION
+
+Inspect and refactor:
+
+- src/App.tsx
+- src/repositories/browserRepository.ts
+- src/components/DocumentIssuanceView.tsx
+- src/components/SettingsView.tsx
+- src/components/DashboardView.tsx
+- src/utils/finance.ts
+- src/utils/exportEngine.ts
+- electron/main.cjs
+- electron/preload.cjs
+- electron/schema.sql
+- package.json
+
+Create a shared repository interface.
+
+Implement separate browser and Electron repositories.
+
+All production financial writes must use SQLite through secure Electron IPC.
+
+Use asynchronous repository methods where necessary.
+
+Do not expose unrestricted SQL or filesystem access to the renderer.
+
+Enable Electron context isolation, sandboxing, and appropriate content security policies.
+
+## 19. REAL SQLITE DATABASE
+
+Create the actual database file:
+
+Data/minitax.db
+
+Requirements:
+
+- Automatically initialize on first launch.
+- Preserve existing databases.
+- Enable foreign keys.
+- Use prepared statements.
+- Use transactions.
+- Use unique constraints.
+- Use appropriate indexes.
+- Track schema versions.
+- Support safe migrations.
+- Store monetary values as integer satang.
+- Use ISO dates internally.
+- Display Thai Buddhist Era dates.
+- Use Asia/Bangkok business dates.
+
+Store all required business information:
+
+- Shop settings.
+- Customers.
+- Sales transactions.
+- Documents.
+- Document items.
+- Device identifiers.
+- Payments.
+- Purchase VAT.
+- Document sequences.
+- Attachments.
+- Audit logs.
+
+Do not introduce unnecessary database modules.
+
+Support multiple years in the same database.
+
+Do not reset data at the end of a year.
+
+Do not automatically populate production with sample customers or invoices.
+
+If existing real user data is found in an earlier storage format, provide a verified migration process.
+
+Never silently discard existing data.
+
+## 20. PORTABLE DIRECTORY STRUCTURE
+
+Keep the directory structure understandable.
+
+    MiniTax/
+    ├── MiniTax.exe
+    ├── Data/
+    │   └── minitax.db
+    ├── Documents/
+    ├── Attachments/
+    ├── Backup/
+    ├── Reports/
+    ├── Assets/
+    ├── System/
+    └── config.json
+
+Store technical files and the updater inside System where practical.
+
+Do not store business data inside the executable, application resources, or temporary extraction folders.
+
+Support moving the complete portable directory to another compatible Windows computer.
+
+Support Thai folder names and different drive letters.
+
+If the portable directory is not writable, request a valid storage location.
+
+Never silently create a new empty database when an existing database cannot be opened.
+
+## 21. TRANSACTIONAL DOCUMENT ISSUANCE
+
+Implement real SQLite atomic transactions.
+
+Within one transaction:
+
+- Validate document information.
+- Validate VAT eligibility.
+- Calculate authoritative totals.
+- Allocate the official document number.
+- Save document and item snapshots.
+- Save payment information.
+- Update document sequences.
+- Save related transaction references.
+- Save audit records.
+- Commit.
+
+Rollback the entire transaction on failure.
+
+Use unique constraints and idempotency keys to prevent duplicate issuance.
+
+Do not reuse official document numbers silently.
+
+Preserve existing numbering configuration.
+
+Provide a simple annual numbering default for new installations, subject to accountant verification.
+
+Do not require the user to manage document sequences manually during ordinary operation.
+
+## 22. HISTORICAL DOCUMENT PROTECTION
+
+Preserve issued documents as immutable financial snapshots.
+
+Store:
+
+- Original seller details.
+- Original buyer details.
+- Original item details.
+- Original VAT rates.
+- Original discounts.
+- Original totals.
+- Original issue date.
+- Original document number.
+
+Changing customer or shop settings must not modify historical documents.
+
+Do not allow permanent deletion of issued official documents through normal operations.
+
+Support legally appropriate cancellation, replacement, credit notes, and debit notes.
+
+Maintain related document references and audit records.
+
+## 23. TAX ACCURACY
+
+Validate tax document requirements using authoritative Thai Revenue Department rules.
+
+Support:
+
+- VAT-inclusive pricing.
+- VAT-exclusive pricing.
+- Applicable VAT rates.
+- Discounts.
+- Zero-rated and exempt transactions where applicable.
+- Correct monetary rounding.
+- Thai monetary text.
+- Conditional buyer information requirements.
+
+Prevent businesses that are not eligible from issuing unauthorized tax invoices.
+
+Do not force every buyer to provide the same information when the applicable requirements differ.
+
+Do not double count sales when an invoice and receipt relate to the same transaction.
+
+Do not double count VAT when a full invoice replaces an abbreviated invoice.
+
+Do not invent legal requirements.
+
+Record unresolved legal questions for accountant review.
+
+Do not claim ordinary PDFs are certified e-Tax Invoice/e-Receipt documents.
+
+Do not claim automatic VAT filing.
+
+## 24. REAL PDF AND PRINTING
+
+Generate actual PDF files.
+
+Archive documents under:
+
+Documents/{BUDDHIST_YEAR}/{MONTH}/
+
+Example:
+
+Documents/2569/11/TR-2569-000001.pdf
+
+Requirements:
+
+- Thai fonts.
+- A4 printing.
+- Correct seller and buyer information.
+- Correct VAT and totals.
+- Shop logo.
+- Multi-page documents.
+- Print preview.
+- Historical reprinting.
+- Appropriate original/copy labels.
+
+If PDF generation fails after document issuance:
+
+- Preserve the issued document.
+- Preserve the document number.
+- Record the PDF failure.
+- Allow safe PDF regeneration.
+- Do not issue a duplicate invoice.
+
+Do not store fake PDF paths.
+
+Do not substitute HTML files for requested PDF files.
+
+## 25. REAL REPORTING
+
+Use SQLite queries for production reports.
+
+Support daily, weekly, monthly, quarterly, yearly, multi-year, and custom date ranges.
+
+Use consistent financial calculations across:
+
+- Home dashboard.
+- Sales reports.
+- VAT reports.
+- Excel exports.
+- PDF exports.
+- Accountant packages.
+
+Generate actual Excel and PDF files.
+
+Support a monthly or annual accountant ZIP package containing:
+
+- Sales summary.
+- Output VAT report.
+- Purchase VAT report.
+- Document register.
+- Tax invoice PDFs.
+- Receipt PDFs.
+- Credit/debit note PDFs.
+- Purchase VAT attachments.
+- Cancellation register.
+
+Prevent duplicate financial counting.
+
+Use indexed queries and pagination.
+
+Do not load the entire database into React state.
+
+Do not treat purchase VAT as business profit or loss.
+
+## 26. PHASE 2 ACCEPTANCE CRITERIA
+
+- Real SQLite database exists.
+- Production financial data is not stored in LocalStorage.
+- Data persists after application restart.
+- Document numbering is transactional.
+- Duplicate issuance is prevented.
+- Historical documents remain unchanged.
+- Actual PDFs are generated.
+- Historical printing works.
+- Reports reconcile with financial transactions.
+- Excel and accountant ZIP files contain actual data.
+- No external server is required.
+
+Run available unit and integration tests.
+
+Record any tests that cannot be executed inside the current environment.
+
+---
+
+# PHASE 3 — DATA PROTECTION AND WINDOWS RELEASE
+
+## 27. SIMPLE BACKUP CENTER
+
+The user must never need to manually copy the SQLite database.
+
+Provide a simple Backup Center.
+
+Default screen:
+
+- สำรองข้อมูลอัตโนมัติ: เปิด / ปิด
+- ตำแหน่งจัดเก็บ
+- สำรองล่าสุด
+- สถานะการสำรองข้อมูล
+
+Primary buttons:
+
+- สำรองข้อมูลทันที
+- เลือกโฟลเดอร์
+- กู้คืนข้อมูล
+
+Do not force the user to select among nine storage destination categories.
+
+Use the native Windows folder picker.
+
+Support writable destinations including:
+
+- Local disk.
+- Separate physical drive.
+- USB drive.
+- External HDD.
+- NAS folder.
+- Local cloud synchronization folder.
+
+Only completed backup packages may be transferred to network or cloud synchronization folders.
+
+Do not use cloud-synchronized folders or NAS as a shared live SQLite database.
+
+## 28. REAL BACKUP ENGINE
+
+Use the SQLite Online Backup API or an equivalent supported consistent snapshot method.
+
+Do not simply copy an active SQLite database while ignoring WAL files.
+
+Create one complete backup package:
+
+MiniTax_Backup_YYYY-MM-DD_HHMMSS.zip
+
+Include:
+
+- Actual SQLite database.
+- Archived PDF documents.
+- Purchase VAT attachments.
+- Shop settings.
+- Logo and assets.
+- Required configuration.
+- Backup manifest.
+- Actual SHA-256 file hashes.
+
+Use temporary staging.
+
+Verify the database and backup contents before finalizing the backup.
+
+Only record SUCCESS when the backup file actually exists and passes verification.
+
+Never report simulated backup success.
+
+Support real backup history.
+
+Display clear Thai errors if a destination is unavailable.
+
+Do not delete previous successful backups after a failed backup attempt.
+
+## 29. AUTOMATIC BACKUP
+
+Enable automatic daily backup by default after a destination is configured.
+
+Provide simple scheduling options:
+
+- Daily.
+- Weekly.
+- Monthly.
+
+Automatically perform overdue backups after the next application startup.
+
+Create protected backups before:
+
+- Database migration.
+- Application update.
+- Database restoration.
+
+Use reasonable automatic retention defaults.
+
+Suggested defaults:
+
+- Daily: 14 copies.
+- Weekly: 8 copies.
+- Monthly: 12 copies.
+- Yearly: 5 copies.
+
+Keep advanced retention configuration inside Advanced Settings.
+
+Never delete historical business records because of backup rotation.
+
+Automatic backup runs while the application is open.
+
+Do not claim backup execution while the application is closed unless a real background scheduler is implemented and tested.
+
+Warn the user if all backups are stored on the same physical drive as the live database.
+
+## 30. SIMPLE RESTORE
+
+User workflow:
+
+1. Select backup ZIP.
+2. Display backup date and document count.
+3. Confirm restoration.
+4. Automatically create a protected backup of current data.
+5. Restore and verify.
+6. Reopen the application.
+
+The application must handle all technical operations automatically.
+
+Validate:
+
+- Backup structure.
+- File hashes.
+- Database integrity.
+- Schema compatibility.
+- Available disk space.
+- Safe extraction paths.
+
+Restore into a staging directory first.
+
+Do not overwrite a working database before verification.
+
+Recover the original database if restoration fails.
+
+Support restoration on another Windows computer.
+
+When restoring an older backup, warn about documents issued after the backup date.
+
+Reconcile document numbering against available high-water marks.
+
+Block new official issuance when the correct next number cannot be safely established.
+
+Never silently reuse official document numbers.
+
+## 31. SIMPLE APPLICATION UPDATE
+
+Keep application updates separate from business data.
+
+Provide two supported update methods.
+
+METHOD A — MANUAL UPDATE
+
+- Create and verify a backup.
+- Close the application.
+- Replace only the authorized application executable and required application files.
+- Preserve Data, Documents, Attachments, Backup, Reports, Assets, and user configuration.
+- Reopen the application.
+- Apply required safe database migrations.
+
+METHOD B — OFFLINE UPDATE MANAGER
+
+User workflow:
+
+ตั้งค่า → อัปเดตโปรแกรม → เลือกไฟล์อัปเดต → ยืนยัน
+
+The application must:
+
+- Verify the update package.
+- Display the target version.
+- Automatically create a verified backup.
+- Close the application.
+- Launch a real standalone updater.
+- Replace authorized application files.
+- Reopen the application.
+- Apply safe migrations.
+- Verify startup and database integrity.
+
+Do not require users to copy an entire new application folder over their existing data.
+
+Do not implement a mandatory online update service.
+
+## 32. SECURE UPDATE ENGINE
+
+Implement real cryptographic update verification.
+
+Use:
+
+- SHA-256 binary file hashes.
+- Ed25519 digital signatures.
+- Trusted embedded public verification key.
+- Secure external release signing.
+
+Never bundle production private signing keys.
+
+Remove production reliance on fake checksums or simulated signatures.
+
+Reject:
+
+- Unsigned update packages.
+- Tampered packages.
+- Incorrect application identifiers.
+- Unauthorized files.
+- Unsafe archive paths.
+- Incompatible versions.
+- Unsafe downgrades.
+
+Implement a real standalone updater inside the System directory.
+
+The updater must preserve the previous executable and recovery information.
+
+Block normal financial writes during update and migration verification.
+
+Provide safe rollback when compatible.
+
+If production signing keys have not been provisioned, disable the production Offline Update Manager rather than bypassing verification.
+
+Clearly document the limitation.
+
+## 33. DATABASE MIGRATION
+
+Implement automatic versioned migrations.
+
+The user must not need to understand database schema versions.
+
+Before migration:
+
+- Create and verify a protected backup.
+- Check compatibility.
+
+During migration:
+
+- Use transactions where supported.
+- Preserve existing records.
+- Preserve document sequences.
+- Preserve historical snapshots.
+
+After migration:
+
+- Run real SQLite integrity checks.
+- Verify required data.
+- Update schema metadata only after success.
+
+If migration fails, stop normal financial operations and provide safe recovery.
+
+Never reset the database during application updates.
+
+## 34. WINDOWS PORTABLE BUILD
+
+Configure a real Electron Windows portable build.
+
+Target:
+
+Windows 10/11 x64, within the supported versions of the selected Electron runtime.
+
+The application must not require separately installed:
+
+- Node.js.
+- npm.
+- MySQL.
+- XAMPP.
+- IIS.
+- Microsoft Office.
+- Internet access.
+
+Use compatible dependency versions.
+
+Package native SQLite binaries correctly.
+
+Bundle required Thai fonts and application resources.
+
+Provide working scripts:
+
+- npm run dev
+- npm run build
+- npm run test
+- npm run electron:dev
+- npm run dist:win
+
+Create a GitHub Actions Windows build workflow.
+
+Build artifact target:
+
+MiniTax_Lite_V1.0_Windows_x64_Portable.zip
+
+The package must include the executable and required updater resources.
+
+Do not claim an EXE exists unless it was actually built.
+
+Do not automatically publish unverified releases.
+
+## 35. TESTING AND DATA SAFETY
+
+Test at minimum:
+
+- VAT calculations.
+- Conditional document validation.
+- SQLite initialization.
+- Persistence after restart.
+- Duplicate document prevention.
+- Transaction rollback.
+- Historical document preservation.
+- Historical PDF printing.
+- Multi-year reporting.
+- Report reconciliation.
+- Real backup creation.
+- Automatic backup.
+- Restore to another profile or computer.
+- Corrupted backup rejection.
+- Older backup numbering protection.
+- Signed update verification.
+- Tampered update rejection.
+- Migration preservation.
+- Interrupted update recovery.
+- Windows portable launch.
+
+Use synthetic test data.
+
+Never run destructive tests against real business data.
+
+Use actual test statuses:
+
+- PASS
+- FAIL
+- NOT RUN
+- BLOCKED
+
+Do not fabricate test results.
+
+## 36. UX PERFORMANCE TARGETS
+
+Design toward these usability targets:
+
+- Open application within approximately 5 seconds on suitable hardware.
+- Issue a common invoice for an existing customer within approximately 15 seconds.
+- Issue an invoice for a new customer within approximately 30–60 seconds.
+- Search historical documents within approximately 5 seconds.
+- Reprint historical documents within 2–3 clicks.
+- View yearly sales within 2 clicks.
+- Create a manual backup within 1 click after configuration.
+- Export an accountant package within 2–3 clicks.
+
+These are design targets, not guaranteed performance claims.
+
+Measure and report actual results where possible.
+
+## 37. FINAL DOCUMENTATION
+
+Update README.md.
+
+Create or update:
+
+- docs/USER_GUIDE_TH.md
+- docs/WINDOWS_BUILD_TH.md
+- docs/BACKUP_RESTORE_TH.md
+- docs/OFFLINE_UPDATE_TH.md
+- docs/TAX_COMPLIANCE_REVIEW.md
+- docs/IMPLEMENTATION_REPORT.md
+- CHANGELOG.md
+
+Keep user documentation simple and in Thai.
+
+Separate technical documentation from ordinary user instructions.
+
+Explain:
+
+- Opening the program.
+- First-time setup.
+- Issuing documents.
+- Searching and printing.
+- Exporting reports.
+- Automatic backup.
+- Restoring data.
+- Moving to another computer.
+- Updating the application.
+
+## 38. FINAL ACCEPTANCE RULES
+
+The application must be:
+
+- Easy enough for a small mobile phone shop.
+- Thai-first.
+- Offline-first.
+- Five main menus only.
+- Simple document issuance.
+- Real SQLite storage.
+- Real PDF generation.
+- Historical document printing.
+- Multi-year reporting.
+- Automatic backup.
+- Safe restore.
+- Safe application update.
+- Portable Windows application.
+
+Do not increase application scope beyond V1.0.
+
+Do not introduce fake production functionality.
+
+Do not claim tax compliance without appropriate verification.
+
+Do not claim Windows production readiness without actual Windows testing.
+
+## 39. FINAL IMPLEMENTATION REPORT
+
+After completing the three phases, report in Thai:
+
+- What was simplified.
+- Which menus were removed or merged.
+- Which files were modified.
+- Which functions were preserved.
+- SQLite implementation status.
+- PDF and reporting status.
+- Backup and restore status.
+- Update manager status.
+- Windows build status.
+- Actual test results.
+- Remaining limitations.
+- Required accountant verification.
+
+Clearly distinguish implemented, tested, partially implemented, and blocked functionality.
+
+If Google AI Studio cannot execute native Windows or SQLite tests, record the limitation and provide the required implementation and build instructions.
+
+Do not pretend browser preview testing proves Windows production functionality.
+
+---
+
+# FINAL EXECUTION COMMAND
+
+BEGIN IMPLEMENTATION NOW.
+
+Inspect the existing project.
+
+Execute Phase 1 first.
+
+Verify Phase 1 before proceeding to Phase 2.
+
+Verify Phase 2 before proceeding to Phase 3.
+
+Do not create a new project.
+
+Do not respond with only a development plan.
+
+Modify the actual source code.
+
+Preserve valid business data.
+
+Simplify the user experience aggressively.
+
+Keep the financial and data protection systems reliable.
+
+Do not add unnecessary features.
+
+The final application must feel like a simple billing application for a small shop, not an enterprise ERP system.
+
+PRODUCT NAME:
+
+MINITAX LITE V1.0 — SIMPLE MOBILE SHOP EDITION
+
+CORE DESIGN PRINCIPLE:
+
+MAKE THE APPLICATION SIMPLE FOR THE USER, NOT SIMPLISTIC UNDER THE HOOD.

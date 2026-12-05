@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -9,9 +9,11 @@ import {
   Save,
   CheckCircle2,
   Printer,
-  UserPlus,
+  Download,
+  Search,
   AlertCircle,
-  Sparkles,
+  FilePlus2,
+  Loader2,
 } from 'lucide-react';
 import {
   BranchType,
@@ -34,84 +36,77 @@ import {
   satangToBaht,
   validateDocumentForIssuance,
 } from '../utils/finance';
+import {
+  downloadDocumentPdfFile,
+  generateDocumentPdfBytes,
+} from '../utils/pdfEngine';
+import {
+  buildIssuanceConfirmationSummary,
+  buildIssuanceSuccessNotification,
+  createCleanIssuanceFormState,
+  executeSaveAndPrintPipeline,
+  getTodayLocalIsoDate,
+  IssuanceConfirmationSummary,
+  IssuancePipelineStage,
+} from '../utils/issuanceWorkflow';
+import { IssueConfirmationDialog } from './ConfirmationDialog';
+import { ToastVariant } from './ToastNotification';
 
-const DOCUMENT_TYPE_CARDS: Array<{
+const LAST_DOC_TYPE_STORAGE_KEY = 'MINITAX_LAST_ELIGIBLE_DOC_TYPE';
+
+const COMMON_DOCUMENT_TYPES: Array<{
   type: DocumentType;
-  title: string;
-  code: string;
-  desc: string;
+  label: string;
   requiresVat: boolean;
 }> = [
   {
     type: 'TR',
-    title: 'ใบกำกับภาษี / ใบเสร็จรับเงิน',
-    code: 'TR',
-    desc: 'ขายหน้าร้านพร้อมรับชำระเงินทันที (นิยมที่สุด)',
+    label: 'ใบกำกับภาษี / ใบเสร็จรับเงิน',
     requiresVat: true,
   },
   {
     type: 'TAX',
-    title: 'ใบกำกับภาษีเต็มรูปแบบ',
-    code: 'TAX',
-    desc: 'ขายเชื่อหรือส่งมอบสินค้าให้ลูกค้าองค์กร (มาตรา 86/4)',
+    label: 'ใบกำกับภาษีเต็มรูปแบบ',
     requiresVat: true,
   },
   {
     type: 'STAX',
-    title: 'ใบกำกับภาษีอย่างย่อ',
-    code: 'STAX',
-    desc: 'ขายปลีกเงินสด ไม่ต้องระบุชื่อและเลขผู้เสียภาษีผู้ซื้อ (มาตรา 86/6)',
+    label: 'ใบกำกับภาษีอย่างย่อ',
     requiresVat: true,
   },
   {
     type: 'REC',
-    title: 'ใบเสร็จรับเงิน',
-    code: 'REC',
-    desc: 'หลักฐานการรับชำระเงิน (หรือรับชำระตามใบกำกับภาษีเดิม)',
+    label: 'ใบเสร็จรับเงิน',
     requiresVat: false,
   },
-  {
-    type: 'CN',
-    title: 'ใบลดหนี้ / ใบกำกับภาษี',
-    code: 'CN',
-    desc: 'ลดหนี้อ้างอิงใบกำกับภาษีเดิมตามเหตุที่กฎหมายกำหนด',
-    requiresVat: true,
-  },
-  {
-    type: 'DN',
-    title: 'ใบเพิ่มหนี้ / ใบกำกับภาษี',
-    code: 'DN',
-    desc: 'เพิ่มหนี้อ้างอิงใบกำกับภาษีเดิมตามเหตุที่กฎหมายกำหนด',
-    requiresVat: true,
-  },
 ];
 
-const PRODUCT_CATEGORIES: ProductCategory[] = [
-  'โทรศัพท์มือถือ',
-  'แท็บเล็ต',
-  'อุปกรณ์เสริม',
-  'อะไหล่',
-  'บริการซ่อม',
-  'บริการอื่น ๆ',
+const COMMON_PAYMENT_METHODS: Array<{ label: string; value: PaymentMethod }> = [
+  { label: 'เงินสด', value: 'เงินสด' },
+  { label: 'เงินโอน', value: 'โอนเงิน' },
+  { label: 'บัตรเครดิต', value: 'บัตรเครดิต' },
+  { label: 'อื่น ๆ', value: 'อื่น ๆ' },
 ];
 
-const PAYMENT_METHODS: PaymentMethod[] = [
-  'เงินสด',
-  'โอนเงิน',
-  'QR Code',
-  'บัตรเครดิต',
-  'ผ่อนชำระ',
-  'ขายเชื่อ',
-  'อื่น ๆ',
-  'ยังไม่ระบุ',
-];
+const PIPELINE_STAGE_LABELS_TH: Record<IssuancePipelineStage, string> = {
+  SAVING: 'กำลังบันทึกเอกสารลงฐานข้อมูล...',
+  VERIFYING: 'กำลังตรวจสอบความสมบูรณ์ของข้อมูลที่บันทึก...',
+  GENERATING_PDF: 'กำลังสร้างไฟล์เอกสาร PDF...',
+  PRINTING: 'กำลังเตรียมพิมพ์เอกสาร...',
+};
+
+export type RelatedDocumentMode =
+  | 'FOLLOW_UP_RECEIPT'
+  | 'CREDIT_NOTE'
+  | 'DEBIT_NOTE'
+  | 'REPLACE_STAX_WITH_TAX';
 
 interface DocumentIssuanceViewProps {
   settings: ShopSettings;
   customers: Customer[];
   existingDocuments: FinancialDocument[];
   initialRelationContext?: {
-    mode: 'FOLLOW_UP_RECEIPT' | 'CREDIT_NOTE' | 'REPLACE_STAX_WITH_TAX';
+    mode: RelatedDocumentMode;
     sourceDocument: FinancialDocument;
   } | null;
   onClearRelationContext?: () => void;
@@ -120,10 +115,22 @@ interface DocumentIssuanceViewProps {
   ) => Customer;
   onSaveDraft: (doc: FinancialDocument) => FinancialDocument;
   onIssueDocument: (
-    doc: Omit<FinancialDocument, 'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'>,
-    openPrintAfter?: boolean
-  ) => FinancialDocument;
+    doc: Omit<FinancialDocument, 'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'>
+  ) => Promise<FinancialDocument> | FinancialDocument;
+  onVerifyDocumentSaved?: (saved: FinancialDocument) => Promise<boolean> | boolean;
+  onPrintDocument?: (doc: FinancialDocument) => Promise<{ ok: boolean; error?: string }>;
   onPreviewDocument: (doc: FinancialDocument) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onShowToast?: (
+    toast: { variant: ToastVariant; title: string; description?: string },
+    autoCloseMs?: number
+  ) => string;
+  onUpdateToast?: (
+    id: string,
+    patch: { variant: ToastVariant; title: string; description?: string },
+    autoCloseMs?: number
+  ) => void;
+  onDismissToast?: (id: string) => void;
 }
 
 export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
@@ -135,26 +142,57 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
   onSaveCustomer,
   onSaveDraft,
   onIssueDocument,
+  onVerifyDocumentSaved,
+  onPrintDocument,
   onPreviewDocument,
+  onDirtyChange,
+  onShowToast,
+  onUpdateToast,
+  onDismissToast,
 }) => {
-  const defaultDocType: DocumentType = !settings.isVatRegistered
-    ? 'REC'
-    : initialRelationContext?.mode === 'FOLLOW_UP_RECEIPT'
-    ? 'REC'
-    : initialRelationContext?.mode === 'CREDIT_NOTE'
-    ? 'CN'
-    : initialRelationContext?.mode === 'REPLACE_STAX_WITH_TAX'
-    ? 'TAX'
-    : 'TR';
+  // Determine eligible common document types for this shop
+  const eligibleCommonDocTypes = useMemo(() => {
+    return COMMON_DOCUMENT_TYPES.filter((dt) => {
+      if (dt.requiresVat && !settings.isVatRegistered) return false;
+      if (dt.type === 'STAX' && !settings.canIssueAbbreviatedTaxInvoice) return false;
+      return true;
+    });
+  }, [settings.isVatRegistered, settings.canIssueAbbreviatedTaxInvoice]);
 
-  const [documentType, setDocumentType] = useState<DocumentType>(defaultDocType);
-  const [issueDate, setIssueDate] = useState<string>('2026-11-26');
+  const resolveInitialDocType = (): DocumentType => {
+    if (initialRelationContext?.mode === 'CREDIT_NOTE') return 'CN';
+    if (initialRelationContext?.mode === 'DEBIT_NOTE') return 'DN';
+    if (initialRelationContext?.mode === 'FOLLOW_UP_RECEIPT') return 'REC';
+    if (initialRelationContext?.mode === 'REPLACE_STAX_WITH_TAX') return 'TAX';
+    if (!settings.isVatRegistered) return 'REC';
+
+    const remembered = localStorage.getItem(LAST_DOC_TYPE_STORAGE_KEY) as DocumentType | null;
+    if (
+      remembered &&
+      eligibleCommonDocTypes.some((d) => d.type === remembered)
+    ) {
+      return remembered;
+    }
+    return 'TR';
+  };
+
+  const [documentType, setDocumentType] = useState<DocumentType>(resolveInitialDocType);
+  const [issueDate, setIssueDate] = useState<string>(() => getTodayLocalIsoDate());
   const [pricingMode, setPricingMode] = useState<PricingMode>(
     initialRelationContext?.sourceDocument.pricingMode || settings.defaultPricingMode
   );
 
-  // Buyer fields
+  // Remember last used common document type
+  useEffect(() => {
+    if (['TR', 'TAX', 'STAX', 'REC'].includes(documentType)) {
+      localStorage.setItem(LAST_DOC_TYPE_STORAGE_KEY, documentType);
+    }
+  }, [documentType]);
+
+  // Customer search & fields
   const srcBuyer = initialRelationContext?.sourceDocument.buyerSnapshot;
+  const [customerSearchText, setCustomerSearchText] = useState('');
+  const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(srcBuyer?.customerId || '');
   const [customerType, setCustomerType] = useState<CustomerType>(
     srcBuyer?.customerType || 'INDIVIDUAL'
@@ -167,10 +205,13 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
   );
   const [buyerBranchCode, setBuyerBranchCode] = useState<string>(srcBuyer?.branchCode || '00000');
   const [buyerPhone, setBuyerPhone] = useState<string>(srcBuyer?.phone || '');
-  const [buyerEmail, setBuyerEmail] = useState<string>(srcBuyer?.email || '');
+  const [contractNumber, setContractNumber] = useState<string>(
+    initialRelationContext?.sourceDocument.contractNumber || ''
+  );
   const [saveCustomerToMaster, setSaveCustomerToMaster] = useState<boolean>(false);
+  const [showOptionalStaxCustomer, setShowOptionalStaxCustomer] = useState<boolean>(false);
 
-  // Reference document for CN / DN / Follow-up Receipt / STAX->TAX Replacement
+  // Reference document state (for CN, DN, Follow-up REC, or STAX replacement created from History)
   const [referenceDocId, setReferenceDocId] = useState<string>(
     initialRelationContext?.sourceDocument.id || ''
   );
@@ -182,14 +223,29 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
   );
   const [adjustmentReason, setAdjustmentReason] = useState<string>(
     initialRelationContext?.mode === 'CREDIT_NOTE'
-      ? 'รับคืนสินค้าหรือลดราคาเนื่องจากสินค้าชำรุด/ไม่ตรงตามข้อตกลง (มาตรา 82/10)'
+      ? 'รับคืนสินค้าหรือลดราคาเนื่องจากสินค้าชำรุด/ไม่ตรงตามข้อตกลง'
+      : initialRelationContext?.mode === 'DEBIT_NOTE'
+      ? 'คิดมูลค่าสินค้าหรือบริการเพิ่มเติมจากใบกำกับภาษีเดิม'
       : ''
   );
   const [isFollowUpReceiptForExistingSale, setIsFollowUpReceiptForExistingSale] = useState<boolean>(
     initialRelationContext?.mode === 'FOLLOW_UP_RECEIPT'
   );
 
-  // Line items
+  // Product items
+  const createDefaultItem = (): DocumentItemInput => ({
+    id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    category: 'โทรศัพท์มือถือ',
+    description: '',
+    unit: 'เครื่อง',
+    quantity: 1,
+    unitPriceSatang: 0,
+    discountSatang: 0,
+    taxTreatment: settings.isVatRegistered ? 'STANDARD' : 'EXEMPT',
+    vatRate: settings.isVatRegistered ? settings.defaultVatRate : 0,
+    devices: [],
+  });
+
   const [items, setItems] = useState<DocumentItemInput[]>(() => {
     if (initialRelationContext?.sourceDocument) {
       return initialRelationContext.sourceDocument.items.map((it) => ({
@@ -206,67 +262,160 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         devices: it.devices ? [...it.devices] : [],
       }));
     }
-    return [
-      {
-        id: 'item-initial-1',
-        productCode: 'IP16PM-256',
-        category: 'โทรศัพท์มือถือ',
-        description: 'iPhone 16 Pro Max 256GB Natural Titanium (เครื่องศูนย์ไทย)',
-        unit: 'เครื่อง',
-        quantity: 1,
-        unitPriceSatang: bahtToSatang(19900),
-        discountSatang: 0,
-        taxTreatment: settings.isVatRegistered ? 'STANDARD' : 'EXEMPT',
-        vatRate: settings.isVatRegistered ? settings.defaultVatRate : 0,
-        devices: [
-          {
-            id: 'dev-init-1',
-            brand: 'Apple',
-            model: 'iPhone 16 Pro Max',
-            storageCapacity: '256GB',
-            color: 'Natural Titanium',
-            imei1: '',
-            imei2: '',
-            serialNumber: '',
-            condition: 'NEW',
-            warrantyPeriod: 'ประกันศูนย์ไทย 1 ปี',
-          },
-        ],
-      },
-    ];
+    return [createDefaultItem()];
   });
 
-  const [expandedDeviceItemIds, setExpandedDeviceItemIds] = useState<Record<string, boolean>>({
-    'item-initial-1': true,
-  });
+  // Track which item rows have "รายละเอียดสินค้าเพิ่มเติม" expanded (collapsed by default per Section 9)
+  const [expandedDeviceItemIds, setExpandedDeviceItemIds] = useState<Record<string, boolean>>({});
 
+  // Payment & VAT state
   const [documentDiscountBahtStr, setDocumentDiscountBahtStr] = useState<string>('0');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('โอนเงิน');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('เงินสด');
+  const [isUnpaidOrPartial, setIsUnpaidOrPartial] = useState<boolean>(false);
   const [customPaidBahtStr, setCustomPaidBahtStr] = useState<string>('');
+  const [showAdvancedPaymentAndVat, setShowAdvancedPaymentAndVat] = useState<boolean>(false);
   const [notes, setNotes] = useState<string>('');
-  const [validationErrors, setValidationErrors] = useState<string[]>([]);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => `idem-${Date.now()}`);
 
-  // Previously used product descriptions for quick autocomplete
+  // Submission & validation states
+  const [validationErrors, setValidationErrors] = useState<string[]>([]);
+  const [invalidFieldIds, setInvalidFieldIds] = useState<Record<string, boolean>>({});
+  const [draftStatusMsg, setDraftStatusMsg] = useState<string | null>(null);
+  const [issuedSuccessDoc, setIssuedSuccessDoc] = useState<FinancialDocument | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [submissionStageLabel, setSubmissionStageLabel] = useState<string>('');
+  const submittingMutexRef = useRef<boolean>(false);
+  const validationToastIdRef = useRef<string | null>(null);
+  const [pendingConfirmation, setPendingConfirmation] = useState<{
+    openPrintAfter: boolean;
+    summary: IssuanceConfirmationSummary;
+  } | null>(null);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(
+    () => `idem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  );
+
+  // Track unsaved changes so App navigation asks before discarding edits
+  const hasUnsavedChanges = useMemo(() => {
+    const hasBuyerInput = Boolean(
+      customerSearchText.trim() ||
+        buyerName.trim() ||
+        buyerAddress.trim() ||
+        buyerTaxId.trim() ||
+        buyerPhone.trim() ||
+        contractNumber.trim() ||
+        notes.trim()
+    );
+    const hasItemInput =
+      items.length > 1 ||
+      items.some(
+        (it) =>
+          Boolean(it.description.trim()) ||
+          it.unitPriceSatang > 0 ||
+          it.discountSatang > 0 ||
+          it.quantity !== 1 ||
+          (it.devices &&
+            it.devices.some(
+              (d) =>
+                Boolean(d.imei1?.trim()) ||
+                Boolean(d.imei2?.trim()) ||
+                Boolean(d.serialNumber?.trim()) ||
+                Boolean(d.brand?.trim()) ||
+                Boolean(d.model?.trim()) ||
+                Boolean(d.notes?.trim())
+            ))
+      );
+    const hasPaymentInput =
+      paymentMethod !== 'เงินสด' ||
+      isUnpaidOrPartial ||
+      customPaidBahtStr.trim() !== '' ||
+      (documentDiscountBahtStr.trim() !== '' && Number(documentDiscountBahtStr) > 0);
+    return hasBuyerInput || hasItemInput || hasPaymentInput;
+  }, [
+    customerSearchText,
+    buyerName,
+    buyerAddress,
+    buyerTaxId,
+    buyerPhone,
+    contractNumber,
+    notes,
+    items,
+    paymentMethod,
+    isUnpaidOrPartial,
+    customPaidBahtStr,
+    documentDiscountBahtStr,
+  ]);
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedChanges);
+  }, [hasUnsavedChanges, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
+  const clearFieldInvalid = (fieldId: string) => {
+    setInvalidFieldIds((prev) => {
+      if (!prev[fieldId]) return prev;
+      const next = { ...prev };
+      delete next[fieldId];
+      return next;
+    });
+  };
+
+  const focusAndScrollToField = (fieldId: string) => {
+    requestAnimationFrame(() => {
+      const targetEl = document.getElementById(fieldId);
+      if (!targetEl) return;
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const focusable =
+        typeof (targetEl as HTMLInputElement).focus === 'function' &&
+        ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(targetEl.tagName)
+          ? targetEl
+          : (targetEl.querySelector('input, select, textarea, button') as HTMLElement | null);
+      if (focusable && typeof focusable.focus === 'function') {
+        try {
+          focusable.focus({ preventScroll: true });
+        } catch {
+          focusable.focus();
+        }
+      }
+    });
+  };
+
+  // Search existing customers by Name, Telephone number, or Tax ID (Section 8)
+  const matchingCustomers = useMemo(() => {
+    const q = customerSearchText.trim().toLowerCase();
+    if (!q) return customers.slice(0, 6);
+    return customers
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          (c.companyName && c.companyName.toLowerCase().includes(q)) ||
+          (c.phone && c.phone.toLowerCase().includes(q)) ||
+          (c.taxId && c.taxId.toLowerCase().includes(q))
+      )
+      .slice(0, 8);
+  }, [customers, customerSearchText]);
+
+  // Previously entered product descriptions for 1-click reuse (Section 9)
   const previousDescriptions = useMemo(() => {
     const map = new Map<
       string,
-      { description: string; category: ProductCategory; unitPriceSatang: number; productCode?: string }
+      { description: string; category: ProductCategory; unitPriceSatang: number }
     >();
     existingDocuments.forEach((doc) => {
       doc.items.forEach((it) => {
-        if (!map.has(it.description)) {
+        if (it.description && !map.has(it.description)) {
           map.set(it.description, {
             description: it.description,
             category: it.category,
             unitPriceSatang: it.unitPriceSatang,
-            productCode: it.productCode,
           });
         }
       });
     });
-    return Array.from(map.values()).slice(0, 8);
+    return Array.from(map.values()).slice(0, 6);
   }, [existingDocuments]);
 
   const docDiscountSatang = bahtToSatang(documentDiscountBahtStr || 0);
@@ -277,43 +426,29 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
 
   const paidAmountSatang = useMemo(() => {
     if (paymentMethod === 'ขายเชื่อ' || paymentMethod === 'ยังไม่ระบุ') return 0;
-    if (customPaidBahtStr.trim() !== '') {
+    if (isUnpaidOrPartial && customPaidBahtStr.trim() !== '') {
       return Math.min(totals.grandTotalSatang, Math.max(0, bahtToSatang(customPaidBahtStr)));
     }
+    if (isUnpaidOrPartial && customPaidBahtStr.trim() === '') {
+      return 0;
+    }
     return totals.grandTotalSatang;
-  }, [paymentMethod, customPaidBahtStr, totals.grandTotalSatang]);
+  }, [paymentMethod, isUnpaidOrPartial, customPaidBahtStr, totals.grandTotalSatang]);
 
   const outstandingSatang = Math.max(0, totals.grandTotalSatang - paidAmountSatang);
-
   const requiresFullBuyerInfo = ['TAX', 'TR', 'CN', 'DN'].includes(documentType);
 
-  const handleSelectCustomer = (custId: string) => {
-    setSelectedCustomerId(custId);
-    const found = customers.find((c) => c.id === custId);
-    if (found) {
-      setCustomerType(found.customerType);
-      setBuyerName(found.companyName || found.name);
-      setBuyerTaxId(found.taxId || '');
-      setBuyerAddress(found.address || '');
-      setBuyerBranchType(found.branchType);
-      setBuyerBranchCode(found.branchCode || '00000');
-      setBuyerPhone(found.phone || '');
-      setBuyerEmail(found.email || '');
-    }
-  };
-
-  const handleSelectReferenceDocument = (docId: string) => {
-    setReferenceDocId(docId);
-    const found = existingDocuments.find((d) => d.id === docId);
-    if (found) {
-      setReferenceDocNumber(found.documentNumber);
-      setReferenceDocDate(found.issueDate);
-      setBuyerName(found.buyerSnapshot.name);
-      setBuyerTaxId(found.buyerSnapshot.taxId || '');
-      setBuyerAddress(found.buyerSnapshot.address || '');
-      setBuyerBranchType(found.buyerSnapshot.branchType);
-      setBuyerBranchCode(found.buyerSnapshot.branchCode || '00000');
-    }
+  const handleApplyCustomer = (found: Customer) => {
+    setSelectedCustomerId(found.id);
+    setCustomerType(found.customerType);
+    setBuyerName(found.companyName || found.name);
+    setBuyerTaxId(found.taxId || '');
+    setBuyerAddress(found.address || '');
+    setBuyerBranchType(found.branchType);
+    setBuyerBranchCode(found.branchCode || '00000');
+    setBuyerPhone(found.phone || '');
+    setCustomerSearchText(found.companyName || found.name);
+    setShowCustomerSuggestions(false);
   };
 
   const handleAddItem = () => {
@@ -322,7 +457,6 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
       ...prev,
       {
         id: newId,
-        productCode: '',
         category: 'โทรศัพท์มือถือ',
         description: '',
         unit: 'เครื่อง',
@@ -331,31 +465,14 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         discountSatang: 0,
         taxTreatment: settings.isVatRegistered ? 'STANDARD' : 'EXEMPT',
         vatRate: settings.isVatRegistered ? settings.defaultVatRate : 0,
-        devices: [
-          {
-            id: `dev-${Date.now()}`,
-            condition: 'NEW',
-            warrantyPeriod: 'ประกันศูนย์ไทย 1 ปี',
-          },
-        ],
+        devices: [],
       },
     ]);
-    setExpandedDeviceItemIds((prev) => ({ ...prev, [newId]: true }));
   };
 
   const handleRemoveItem = (id: string) => {
     if (items.length <= 1) return;
     setItems((prev) => prev.filter((it) => it.id !== id));
-  };
-
-  const handleMoveItem = (index: number, direction: -1 | 1) => {
-    const targetIdx = index + direction;
-    if (targetIdx < 0 || targetIdx >= items.length) return;
-    const copy = [...items];
-    const temp = copy[index];
-    copy[index] = copy[targetIdx];
-    copy[targetIdx] = temp;
-    setItems(copy);
   };
 
   const updateItemField = <K extends keyof DocumentItemInput>(
@@ -366,6 +483,31 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
     setItems((prev) =>
       prev.map((it) => (it.id === id ? { ...it, [field]: value } : it))
     );
+  };
+
+  const toggleExpandItemDetails = (itemId: string) => {
+    setExpandedDeviceItemIds((prev) => {
+      const nextOpen = !prev[itemId];
+      if (nextOpen) {
+        // Ensure at least 1 device slot exists when expanded
+        setItems((currItems) =>
+          currItems.map((it) => {
+            if (it.id !== itemId || (it.devices && it.devices.length > 0)) return it;
+            return {
+              ...it,
+              devices: [
+                {
+                  id: `dev-${Date.now()}`,
+                  condition: 'NEW',
+                  warrantyPeriod: 'ประกันศูนย์ 1 ปี',
+                },
+              ],
+            };
+          })
+        );
+      }
+      return { ...prev, [itemId]: nextOpen };
+    });
   };
 
   const updateDeviceField = <K extends keyof DeviceIdentifier>(
@@ -379,7 +521,10 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         if (it.id !== itemId) return it;
         const nextDevices = [...(it.devices || [])];
         if (!nextDevices[deviceIndex]) {
-          nextDevices[deviceIndex] = { id: `dev-${Date.now()}-${deviceIndex}` };
+          nextDevices[deviceIndex] = {
+            id: `dev-${Date.now()}-${deviceIndex}`,
+            condition: 'NEW',
+          };
         }
         nextDevices[deviceIndex] = {
           ...nextDevices[deviceIndex],
@@ -399,9 +544,9 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
               devices: [
                 ...(it.devices || []),
                 {
-                  id: `dev-${Date.now()}-${it.devices.length + 1}`,
+                  id: `dev-${Date.now()}-${(it.devices || []).length + 1}`,
                   condition: 'NEW',
-                  warrantyPeriod: 'ประกันศูนย์ไทย 1 ปี',
+                  warrantyPeriod: 'ประกันศูนย์ 1 ปี',
                 },
               ],
             }
@@ -410,11 +555,20 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
     );
   };
 
+  const removeDeviceSlotFromItem = (itemId: string, deviceIndex: number) => {
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== itemId) return it;
+        const next = (it.devices || []).filter((_, idx) => idx !== deviceIndex);
+        return { ...it, devices: next };
+      })
+    );
+  };
+
   const buildDocumentPayload = (): Omit<
     FinancialDocument,
     'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'
   > => {
-    // Determine transaction linkage to prevent double counting
     const refDoc = existingDocuments.find((d) => d.id === referenceDocId);
     const linkedTransactionId =
       (documentType === 'REC' && isFollowUpReceiptForExistingSale && refDoc) ||
@@ -435,6 +589,20 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         : documentType === 'REC'
         ? false
         : ['TAX', 'STAX', 'TR', 'CN', 'DN'].includes(documentType);
+
+    // Filter out completely empty device slots so we only persist device info when filled
+    const cleanedItems = totals.items.map((it) => ({
+      ...it,
+      devices: (it.devices || []).filter(
+        (d) =>
+          (d.imei1 && d.imei1.trim()) ||
+          (d.imei2 && d.imei2.trim()) ||
+          (d.serialNumber && d.serialNumber.trim()) ||
+          (d.brand && d.brand.trim()) ||
+          (d.model && d.model.trim()) ||
+          (d.notes && d.notes.trim())
+      ),
+    }));
 
     return {
       idempotencyKey,
@@ -465,7 +633,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         name:
           buyerName.trim() ||
           (documentType === 'STAX' || documentType === 'REC'
-            ? 'ลูกค้าทั่วไป (ขายปลีก)'
+            ? 'ลูกค้าทั่วไป'
             : ''),
         companyName: customerType === 'ORGANIZATION' ? buyerName.trim() : undefined,
         taxId: buyerTaxId.replace(/[\s-]/g, '').trim() || undefined,
@@ -473,9 +641,9 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         branchType: buyerBranchType,
         branchCode: buyerBranchType === 'HEAD_OFFICE' ? '00000' : buyerBranchCode.trim(),
         phone: buyerPhone.trim() || undefined,
-        email: buyerEmail.trim() || undefined,
       },
-      items: totals.items,
+      contractNumber: contractNumber.trim() ? contractNumber.trim() : null,
+      items: cleanedItems,
       subtotalSatang: totals.subtotalSatang,
       itemDiscountTotalSatang: totals.itemDiscountTotalSatang,
       documentDiscountSatang: totals.documentDiscountSatang,
@@ -488,7 +656,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
       vatAmountSatang: totals.vatAmountSatang,
       grandTotalSatang: totals.grandTotalSatang,
       thaiAmountInWords: totals.thaiAmountInWords,
-      paymentMethod,
+      paymentMethod: isUnpaidOrPartial && paidAmountSatang === 0 ? 'ขายเชื่อ' : paymentMethod,
       paidAmountSatang,
       outstandingSatang,
       paymentDate: paidAmountSatang > 0 ? issueDate : undefined,
@@ -506,7 +674,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
       differenceAmountSatang:
         documentType === 'CN' || documentType === 'DN' ? totals.grandTotalSatang : undefined,
       notes: notes.trim() || undefined,
-      templateVersion: '1.0.0',
+      templateVersion: '1.1.0',
     };
   };
 
@@ -515,7 +683,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
     onPreviewDocument({
       ...payload,
       id: 'preview-temp',
-      documentNumber: 'PREVIEW-DRAFT',
+      documentNumber: 'ตัวอย่างก่อนออกบิล',
       status: 'DRAFT',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -533,12 +701,17 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });
-    setStatusBanner(`บันทึกฉบับร่าง ${saved.documentNumber} เรียบร้อยแล้ว (ยังไม่ใช้เลขที่เอกสารทางการ)`);
+    setDraftStatusMsg(`บันทึกร่าง ${saved.documentNumber} เรียบร้อยแล้ว (ยังไม่ใช้เลขที่บิลจริง)`);
   };
 
-  const handleIssue = (openPrintAfter = false) => {
+  const handleRequestIssue = (openPrintAfter = false) => {
+    if (submittingMutexRef.current || isSubmitting) return;
     setValidationErrors([]);
-    setStatusBanner(null);
+    setInvalidFieldIds({});
+    setDraftStatusMsg(null);
+
+    const effectivePaymentMethod =
+      isUnpaidOrPartial && paidAmountSatang === 0 ? 'ขายเชื่อ' : paymentMethod;
 
     const validation = validateDocumentForIssuance({
       documentType,
@@ -547,7 +720,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
       buyerAddress,
       buyerTaxId,
       items,
-      paymentMethod,
+      paymentMethod: effectivePaymentMethod,
       paidAmountSatang,
       grandTotalSatang: totals.grandTotalSatang,
       referenceDocumentNumber: referenceDocNumber,
@@ -556,53 +729,335 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
 
     if (!validation.valid) {
       setValidationErrors(validation.errors);
+      const invalidMap: Record<string, boolean> = {};
+      validation.fieldIssues.forEach((issue) => {
+        invalidMap[issue.fieldId] = true;
+      });
+      setInvalidFieldIds(invalidMap);
+
+      const firstIssue = validation.fieldIssues[0];
+      const fieldNames = Array.from(
+        new Set(validation.fieldIssues.map((issue) => issue.fieldLabelTh))
+      );
+      if (validationToastIdRef.current) {
+        onDismissToast?.(validationToastIdRef.current);
+      }
+      if (onShowToast) {
+        validationToastIdRef.current = onShowToast({
+          variant: 'warning',
+          title: `กรุณากรอกข้อมูลให้ครบถ้วน (${fieldNames.join(', ')})`,
+          description: firstIssue?.message,
+        });
+      }
+      if (firstIssue) {
+        focusAndScrollToField(firstIssue.fieldId);
+      }
       return;
     }
 
-    if (saveCustomerToMaster && buyerName.trim()) {
-      onSaveCustomer({
-        customerType,
-        name: buyerName.trim(),
-        companyName: customerType === 'ORGANIZATION' ? buyerName.trim() : undefined,
-        taxId: buyerTaxId.replace(/[\s-]/g, '').trim() || undefined,
-        address: buyerAddress.trim() || undefined,
-        branchType: buyerBranchType,
-        branchCode: buyerBranchType === 'HEAD_OFFICE' ? '00000' : buyerBranchCode.trim(),
-        phone: buyerPhone.trim() || undefined,
-        email: buyerEmail.trim() || undefined,
-      });
+    if (validationToastIdRef.current) {
+      onDismissToast?.(validationToastIdRef.current);
+      validationToastIdRef.current = null;
     }
 
+    const summary = buildIssuanceConfirmationSummary({
+      documentType,
+      buyerName,
+      contractNumber,
+      itemCount: items.length,
+      beforeVatSatang: totals.totalBeforeVatSatang,
+      vatSatang: totals.vatAmountSatang,
+      grandTotalSatang: totals.grandTotalSatang,
+      paymentMethod: effectivePaymentMethod,
+      paidAmountSatang,
+    });
+
+    setPendingConfirmation({
+      openPrintAfter,
+      summary,
+    });
+  };
+
+  const handleConfirmIssue = async () => {
+    if (submittingMutexRef.current || isSubmitting || !pendingConfirmation) return;
+
+    const { openPrintAfter } = pendingConfirmation;
+    submittingMutexRef.current = true;
+    setIsSubmitting(true);
+    setSubmissionStageLabel(PIPELINE_STAGE_LABELS_TH.SAVING);
+
+    const toastId = onShowToast?.({
+      variant: 'loading',
+      title: openPrintAfter
+        ? 'กำลังบันทึกและเตรียมพิมพ์เอกสาร...'
+        : 'กำลังบันทึกและออกเอกสาร...',
+      description: 'กรุณารอสักครู่ อย่าปิดหน้าต่างนี้',
+    });
+
     try {
-      const payload = buildDocumentPayload();
-      const issued = onIssueDocument(payload, openPrintAfter);
-      setStatusBanner(
-        `ออกเอกสารสำเร็จ: เลขที่ ${issued.documentNumber} ยอดรวม ฿${formatSatang(
-          issued.grandTotalSatang
-        )}`
-      );
-      setIdempotencyKey(`idem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+      const result = await executeSaveAndPrintPipeline({
+        shouldPrint: openPrintAfter,
+        onStageChange: (stage) => {
+          const stageMsg = PIPELINE_STAGE_LABELS_TH[stage];
+          setSubmissionStageLabel(stageMsg);
+          if (toastId) {
+            onUpdateToast?.(toastId, {
+              variant: 'loading',
+              title: stageMsg,
+            });
+          }
+        },
+        saveDocument: async () => {
+          if (saveCustomerToMaster && buyerName.trim()) {
+            onSaveCustomer({
+              customerType,
+              name: buyerName.trim(),
+              companyName: customerType === 'ORGANIZATION' ? buyerName.trim() : undefined,
+              taxId: buyerTaxId.replace(/[\s-]/g, '').trim() || undefined,
+              address: buyerAddress.trim() || undefined,
+              branchType: buyerBranchType,
+              branchCode:
+                buyerBranchType === 'HEAD_OFFICE' ? '00000' : buyerBranchCode.trim(),
+              phone: buyerPhone.trim() || undefined,
+            });
+          }
+          const payload = buildDocumentPayload();
+          return await onIssueDocument(payload);
+        },
+        verifySaved: async (saved) => {
+          if (onVerifyDocumentSaved) {
+            return await onVerifyDocumentSaved(saved);
+          }
+          return Boolean(saved.id && saved.documentNumber);
+        },
+        generatePdf: async (saved) => {
+          return await generateDocumentPdfBytes(saved, settings, 'ORIGINAL');
+        },
+        invokePrint: async (saved) => {
+          if (onPrintDocument) {
+            return await onPrintDocument(saved);
+          }
+          onPreviewDocument(saved);
+          return { ok: true };
+        },
+      });
+
+      const issuedSnapshot = result.document;
+      setIssuedSuccessDoc(issuedSnapshot);
+      resetFormAfterSuccessfulIssuance();
       if (onClearRelationContext) onClearRelationContext();
+
+      // Scroll top cleanly so the user immediately sees the Post-Issuance Success Card & fresh form
+      requestAnimationFrame(() => {
+        document.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+
+      if (result.status === 'SAVED') {
+        const notif = buildIssuanceSuccessNotification(issuedSnapshot, 'SAVED');
+        if (toastId) {
+          onUpdateToast?.(toastId, {
+            variant: 'success',
+            title: notif.title,
+            description: notif.description,
+          });
+        } else {
+          onShowToast?.({
+            variant: 'success',
+            title: notif.title,
+            description: notif.description,
+          });
+        }
+      } else if (result.status === 'SAVED_AND_PRINTED') {
+        const notif = buildIssuanceSuccessNotification(issuedSnapshot, 'SAVED_AND_PRINTED');
+        if (toastId) {
+          onUpdateToast?.(toastId, {
+            variant: 'success',
+            title: notif.title,
+            description: notif.description,
+          });
+        } else {
+          onShowToast?.({
+            variant: 'success',
+            title: notif.title,
+            description: notif.description,
+          });
+        }
+      } else {
+        const warnTitle =
+          result.warningMessage ||
+          'บันทึกเอกสารสำเร็จแล้ว แต่ไม่สามารถพิมพ์ได้ กรุณาลองพิมพ์อีกครั้ง';
+        const warnDesc = `เลขที่เอกสาร ${issuedSnapshot.documentNumber} · ยอดรวม ฿${formatSatang(
+          issuedSnapshot.grandTotalSatang
+        )} — พร้อมออกเอกสารรายการถัดไป${
+          result.printErrorDetail ? ` (${result.printErrorDetail})` : ''
+        }`;
+        if (toastId) {
+          onUpdateToast?.(toastId, {
+            variant: 'warning',
+            title: warnTitle,
+            description: warnDesc,
+          });
+        } else {
+          onShowToast?.({
+            variant: 'warning',
+            title: warnTitle,
+            description: warnDesc,
+          });
+        }
+      }
     } catch (err) {
-      setValidationErrors([err instanceof Error ? err.message : 'ไม่สามารถออกเอกสารได้']);
+      const errorMsg =
+        err instanceof Error && err.message ? err.message : 'ไม่สามารถออกเอกสารได้';
+      setValidationErrors([errorMsg]);
+      if (toastId) {
+        onUpdateToast?.(toastId, {
+          variant: 'error',
+          title: 'ไม่สามารถออกเอกสารได้',
+          description: errorMsg,
+        });
+      } else {
+        onShowToast?.({
+          variant: 'error',
+          title: 'ไม่สามารถออกเอกสารได้',
+          description: errorMsg,
+        });
+      }
+    } finally {
+      submittingMutexRef.current = false;
+      setIsSubmitting(false);
+      setSubmissionStageLabel('');
+      setPendingConfirmation(null);
     }
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-            ออกเอกสารภาษีและใบเสร็จรับเงินใหม่
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            กรอกเฉพาะช่องที่มีเครื่องหมายดอกจัน (*) ตามประเภทเอกสาร ข้อมูลเครื่องโทรศัพท์ (IMEI / Serial) เป็นข้อมูลทางเลือก
-          </p>
-        </div>
-      </div>
+  const resetFormAfterSuccessfulIssuance = () => {
+    const clean = createCleanIssuanceFormState({
+      settings,
+      preservedDocumentType: documentType,
+      preservedPricingMode: pricingMode,
+    });
+    setDocumentType(clean.documentType);
+    setIssueDate(clean.issueDate);
+    setPricingMode(clean.pricingMode);
+    setDraftStatusMsg(null);
+    setValidationErrors([]);
+    setInvalidFieldIds({});
+    setPendingConfirmation(null);
+    setSelectedCustomerId(clean.selectedCustomerId);
+    setCustomerSearchText(clean.customerSearchText);
+    setShowCustomerSuggestions(clean.showCustomerSuggestions);
+    setCustomerType(clean.customerType);
+    setBuyerName(clean.buyerName);
+    setBuyerTaxId(clean.buyerTaxId);
+    setBuyerAddress(clean.buyerAddress);
+    setBuyerBranchType(clean.buyerBranchType);
+    setBuyerBranchCode(clean.buyerBranchCode);
+    setBuyerPhone(clean.buyerPhone);
+    setContractNumber(clean.contractNumber);
+    setSaveCustomerToMaster(clean.saveCustomerToMaster);
+    setShowOptionalStaxCustomer(clean.showOptionalStaxCustomer);
+    setNotes(clean.notes);
+    setReferenceDocId(clean.referenceDocId);
+    setReferenceDocNumber(clean.referenceDocNumber);
+    setReferenceDocDate(clean.referenceDocDate);
+    setAdjustmentReason(clean.adjustmentReason);
+    setIsFollowUpReceiptForExistingSale(clean.isFollowUpReceiptForExistingSale);
+    setItems([clean.defaultItem]);
+    setExpandedDeviceItemIds({});
+    setDocumentDiscountBahtStr(clean.documentDiscountBahtStr);
+    setPaymentMethod(clean.paymentMethod);
+    setIsUnpaidOrPartial(clean.isUnpaidOrPartial);
+    setCustomPaidBahtStr(clean.customPaidBahtStr);
+    setShowAdvancedPaymentAndVat(clean.showAdvancedPaymentAndVat);
+    setIdempotencyKey(clean.idempotencyKey);
+    onDirtyChange?.(false);
+  };
 
-      {/* Validation Errors or Success Banner */}
+  return (
+    <div className="space-y-5">
+      {/* Post-Issuance Success Card (Immutable Document Snapshot + Auto-Reset Ready State) */}
+      {issuedSuccessDoc && (
+        <div
+          id="post-issuance-success-card"
+          role="status"
+          className="p-6 bg-emerald-50 dark:bg-emerald-950/50 border-2 border-emerald-500 dark:border-emerald-700 rounded-xl space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <CheckCircle2 className="w-8 h-8 text-emerald-600 shrink-0" />
+              <div>
+                <h2 className="text-base font-bold text-emerald-950 dark:text-emerald-100">
+                  ออกเอกสารสำเร็จ — เลขที่ {issuedSuccessDoc.documentNumber}
+                </h2>
+                <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                  พร้อมออกเอกสารรายการถัดไป · ลูกค้า: {issuedSuccessDoc.buyerSnapshot.name || '-'}
+                </p>
+                <p className="text-sm text-emerald-800 dark:text-emerald-300 font-mono tabular-nums mt-0.5">
+                  ยอดชำระทั้งหมด: ฿{formatSatang(issuedSuccessDoc.grandTotalSatang)} ({issuedSuccessDoc.thaiAmountInWords})
+                </p>
+                {issuedSuccessDoc.contractNumber && (
+                  <p className="text-xs text-emerald-700 dark:text-emerald-300 font-mono mt-0.5">
+                    เลขที่สัญญา: {issuedSuccessDoc.contractNumber}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                id="btn-reprint-issued-doc"
+                type="button"
+                onClick={() => onPreviewDocument(issuedSuccessDoc)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+              >
+                <Printer className="w-4 h-4" />
+                พิมพ์เอกสาร
+              </button>
+
+              <button
+                id="btn-pdf-issued-doc"
+                type="button"
+                onClick={async () => {
+                  try {
+                    const fileName = await downloadDocumentPdfFile(
+                      issuedSuccessDoc,
+                      settings,
+                      'ORIGINAL'
+                    );
+                    onShowToast?.({
+                      variant: 'success',
+                      title: `สร้างไฟล์ PDF สำเร็จ (${fileName})`,
+                    });
+                  } catch (err) {
+                    onShowToast?.({
+                      variant: 'error',
+                      title: 'ไม่สามารถสร้างไฟล์ PDF ได้',
+                      description: err instanceof Error ? err.message : undefined,
+                    });
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 rounded-lg"
+              >
+                <Download className="w-4 h-4" />
+                PDF
+              </button>
+
+              <button
+                id="btn-dismiss-success-card"
+                type="button"
+                onClick={() => setIssuedSuccessDoc(null)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+              >
+                <FilePlus2 className="w-4 h-4" />
+                + ออกบิลถัดไป
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Validation Errors */}
       {validationErrors.length > 0 && (
         <div
           role="alert"
@@ -610,7 +1065,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         >
           <div className="flex items-center gap-2 font-bold">
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-            <span>กรุณาตรวจสอบข้อมูลที่จำเป็นก่อนออกเอกสาร:</span>
+            <span>กรุณาตรวจสอบข้อมูลก่อนออกเอกสาร:</span>
           </div>
           <ul className="list-disc pl-6 space-y-0.5">
             {validationErrors.map((err, i) => (
@@ -620,352 +1075,433 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         </div>
       )}
 
-      {statusBanner && (
+      {draftStatusMsg && (
         <div
           role="status"
-          className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs text-emerald-900 dark:text-emerald-200 flex items-center justify-between"
+          className="p-3.5 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl text-xs text-blue-900 dark:text-blue-200 flex items-center justify-between"
         >
-          <span className="font-semibold">{statusBanner}</span>
+          <span className="font-semibold">{draftStatusMsg}</span>
           <button
             type="button"
-            onClick={() => setStatusBanner(null)}
-            className="text-emerald-700 underline ml-4"
+            onClick={() => setDraftStatusMsg(null)}
+            className="underline ml-3"
           >
-            ปิดข้อความ
+            ปิด
           </button>
         </div>
       )}
 
-      {/* Section A — ประเภทเอกสาร */}
+      {/* Step 1: Select Document Type (Simple Dropdown per Section 7) */}
       <section className="p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            ส่วนที่ 1 — เลือกประเภทเอกสาร (Document Type) *
-          </h2>
-          <div className="flex flex-wrap items-center gap-4 text-xs">
-            <label className="flex items-center gap-2">
-              <span className="text-slate-500">วันที่ออกเอกสาร *:</span>
-              <input
-                type="date"
-                value={issueDate}
-                onChange={(e) => setIssueDate(e.target.value)}
-                className="px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-              />
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+          <div className="md:col-span-7">
+            <label
+              htmlFor="doc-type-select"
+              className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              1. ประเภทเอกสาร
             </label>
-            <label className="flex items-center gap-2">
-              <span className="text-slate-500">การคิดภาษี (Pricing Mode):</span>
+            {documentType === 'CN' || documentType === 'DN' ? (
+              <div className="flex items-center justify-between px-3.5 py-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-lg text-sm font-bold text-amber-900 dark:text-amber-200">
+                <span>
+                  {documentType === 'CN'
+                    ? `ใบลดหนี้ (อ้างอิงบิล ${referenceDocNumber})`
+                    : `ใบเพิ่มหนี้ (อ้างอิงบิล ${referenceDocNumber})`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDocumentType('TR');
+                    setReferenceDocId('');
+                    setReferenceDocNumber('');
+                    if (onClearRelationContext) onClearRelationContext();
+                  }}
+                  className="text-xs text-blue-600 underline font-normal"
+                >
+                  เปลี่ยนเป็นบิลขายปกติ
+                </button>
+              </div>
+            ) : (
               <select
-                value={pricingMode}
-                onChange={(e) => setPricingMode(e.target.value as PricingMode)}
-                className="px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                id="doc-type-select"
+                value={documentType}
+                onChange={(e) => setDocumentType(e.target.value as DocumentType)}
+                className="w-full px-3.5 py-2.5 text-sm font-semibold border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
               >
-                <option value="INCLUSIVE">ราคาขายรวม VAT แล้ว (Inclusive)</option>
-                <option value="EXCLUSIVE">ราคาขายแยก VAT (Exclusive)</option>
+                {eligibleCommonDocTypes.map((dt) => (
+                  <option key={dt.type} value={dt.type}>
+                    {dt.label}
+                  </option>
+                ))}
               </select>
+            )}
+          </div>
+
+          <div className="md:col-span-5">
+            <label
+              htmlFor="issue-date-input"
+              className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              วันที่ออกเอกสาร
             </label>
+            <input
+              id="issue-date-input"
+              type="date"
+              value={issueDate}
+              onChange={(e) => setIssueDate(e.target.value)}
+              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+            />
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {DOCUMENT_TYPE_CARDS.map((card) => {
-            const disabled =
-              (card.requiresVat && !settings.isVatRegistered) ||
-              (card.type === 'STAX' && !settings.canIssueAbbreviatedTaxInvoice);
-            const active = documentType === card.type;
-            return (
-              <button
-                key={card.type}
-                type="button"
-                disabled={disabled}
-                onClick={() => setDocumentType(card.type)}
-                className={`p-3.5 text-left border rounded-xl transition-colors ${
-                  active
-                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40'
-                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                } ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                    {card.title}
-                  </span>
-                  <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">
-                    {card.code}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{card.desc}</p>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Reference Document Section for CN / DN / Follow-up REC / STAX->TAX */}
+        {/* Reference Document Banner when creating CN, DN, Follow-up REC, or STAX replacement from History */}
         {(documentType === 'CN' ||
           documentType === 'DN' ||
-          documentType === 'REC' ||
-          documentType === 'TAX') && (
-          <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg space-y-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-slate-800 dark:text-slate-200">
-                {documentType === 'CN' || documentType === 'DN'
-                  ? 'อ้างอิงใบกำกับภาษีเดิม * (จำเป็นสำหรับใบลดหนี้/ใบเพิ่มหนี้)'
-                  : documentType === 'REC'
-                  ? 'อ้างอิงใบกำกับภาษีขายเชื่อเดิม (กรณีรับชำระเงินตามใบกำกับภาษีที่ออกไว้แล้ว เพื่อไม่ให้นับยอดขายซ้ำ)'
-                  : 'ออกใบกำกับภาษีเต็มรูปแบบแทนใบกำกับภาษีอย่างย่อ (STAX) เดิม (ถ้ามี)'}
-              </span>
-
-              {documentType === 'REC' && (
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isFollowUpReceiptForExistingSale}
-                    onChange={(e) => setIsFollowUpReceiptForExistingSale(e.target.checked)}
-                  />
-                  <span>เป็นใบเสร็จรับชำระตามใบกำกับภาษีเดิม (ไม่นับยอดขายซ้ำ)</span>
-                </label>
-              )}
+          referenceDocNumber !== '') && (
+          <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label
+                htmlFor="reference-doc-number-input"
+                className="block font-medium text-slate-600 dark:text-slate-400 mb-1"
+              >
+                อ้างอิงเลขที่เอกสารเดิม *
+              </label>
+              <input
+                id="reference-doc-number-input"
+                type="text"
+                aria-invalid={Boolean(invalidFieldIds['reference-doc-number-input'])}
+                value={referenceDocNumber}
+                onChange={(e) => {
+                  setReferenceDocNumber(e.target.value);
+                  clearFieldInvalid('reference-doc-number-input');
+                }}
+                placeholder="เช่น TR-2569-000001"
+                className={`w-full px-3 py-2 font-mono rounded-lg bg-white dark:bg-slate-900 border ${
+                  invalidFieldIds['reference-doc-number-input']
+                    ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
+              />
             </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {(documentType === 'CN' || documentType === 'DN') && (
               <div>
-                <label className="block text-slate-500 mb-1">เลือกจากเอกสารที่ออกแล้ว</label>
-                <select
-                  value={referenceDocId}
-                  onChange={(e) => handleSelectReferenceDocument(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900"
+                <label
+                  htmlFor="adjustment-reason-input"
+                  className="block font-medium text-slate-600 dark:text-slate-400 mb-1"
                 >
-                  <option value="">-- ไม่ระบุ / พิมพ์เลขที่เอง --</option>
-                  {existingDocuments
-                    .filter((d) => d.status === 'ISSUED')
-                    .map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.documentNumber} — {d.buyerSnapshot.name} (฿
-                        {formatSatang(d.grandTotalSatang)})
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-slate-500 mb-1">
-                  เลขที่เอกสารเดิม {documentType === 'CN' || documentType === 'DN' ? '*' : ''}
+                  สาเหตุการออก{documentType === 'CN' ? 'ใบลดหนี้' : 'ใบเพิ่มหนี้'} *
                 </label>
                 <input
+                  id="adjustment-reason-input"
                   type="text"
-                  placeholder="เช่น TAX-2569-000001"
-                  value={referenceDocNumber}
-                  onChange={(e) => setReferenceDocNumber(e.target.value)}
-                  className="w-full px-2.5 py-1.5 font-mono border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900"
+                  aria-invalid={Boolean(invalidFieldIds['adjustment-reason-input'])}
+                  value={adjustmentReason}
+                  onChange={(e) => {
+                    setAdjustmentReason(e.target.value);
+                    clearFieldInvalid('adjustment-reason-input');
+                  }}
+                  placeholder="ระบุสาเหตุ เช่น รับคืนสินค้าเนื่องจากเครื่องมีปัญหา"
+                  className={`w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border ${
+                    invalidFieldIds['adjustment-reason-input']
+                      ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                      : 'border-slate-300 dark:border-slate-700'
+                  }`}
                 />
               </div>
-              {(documentType === 'CN' || documentType === 'DN') && (
-                <div>
-                  <label className="block text-slate-500 mb-1">
-                    สาเหตุการลดหนี้ / เพิ่มหนี้ตามกฎหมาย *
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="ระบุสาเหตุตามมาตรา 82/9 หรือ 82/10"
-                    value={adjustmentReason}
-                    onChange={(e) => setAdjustmentReason(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900"
-                  />
-                </div>
-              )}
-            </div>
+            )}
           </div>
         )}
       </section>
 
-      {/* Section B — ข้อมูลลูกค้า */}
+      {/* Step 2: Customer Information (Section 8) */}
       <section className="p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              ส่วนที่ 2 — ข้อมูลผู้ซื้อสินค้า / ผู้รับบริการ (Customer Information)
+              2. ข้อมูลลูกค้า {requiresFullBuyerInfo ? '*' : '(ไม่บังคับสำหรับบิลอย่างย่อ)'}
             </h2>
-            <p className="text-xs text-slate-500">
-              {requiresFullBuyerInfo
-                ? 'เอกสารประเภทนี้บังคับระบุชื่อ ที่อยู่ และเลขประจำตัวผู้เสียภาษี 13 หลักของผู้ซื้อตามมาตรา 86/4'
-                : 'ใบกำกับภาษีอย่างย่อ (STAX) และใบเสร็จรับเงิน (REC) ไม่บังคับกรอกข้อมูลผู้ซื้อ สามารถเว้นว่างได้'}
-            </p>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
-            <select
-              aria-label="เลือกลูกค้าจากทะเบียน"
-              value={selectedCustomerId}
-              onChange={(e) => handleSelectCustomer(e.target.value)}
-              className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+          {!requiresFullBuyerInfo && (
+            <button
+              type="button"
+              onClick={() => setShowOptionalStaxCustomer((s) => !s)}
+              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
             >
-              <option value="">-- เลือกลูกค้าเดิม หรือพิมพ์ใหม่ด้านล่าง --</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.companyName || c.name} {c.taxId ? `(${c.taxId})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+              {showOptionalStaxCustomer ? 'ซ่อนข้อมูลลูกค้า' : '+ ระบุชื่อหรือเบอร์โทรลูกค้า (ไม่บังคับ)'}
+            </button>
+          )}
         </div>
 
+        {/* Optional Contract Number near Customer Info (always accessible, preserves leading zeros, hidden on print if empty) */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
-          <div className="md:col-span-3">
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              ประเภทลูกค้า
-            </label>
-            <select
-              value={customerType}
-              onChange={(e) => setCustomerType(e.target.value as CustomerType)}
-              className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-            >
-              <option value="INDIVIDUAL">บุคคลธรรมดา</option>
-              <option value="ORGANIZATION">นิติบุคคล / บริษัท / หจก.</option>
-            </select>
-          </div>
-
           <div className="md:col-span-5">
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              ชื่อลูกค้า / ชื่อบริษัท {requiresFullBuyerInfo ? '*' : '(ไม่บังคับ)'}
+            <label
+              htmlFor="contract-number-input"
+              className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+            >
+              เลขที่สัญญา (ไม่บังคับ)
             </label>
             <input
+              id="contract-number-input"
               type="text"
-              placeholder={
-                requiresFullBuyerInfo
-                  ? 'ระบุชื่อ-นามสกุล หรือชื่อบริษัท'
-                  : 'เว้นว่างได้ (ระบบจะใช้ "ลูกค้าทั่วไป")'
-              }
-              value={buyerName}
-              onChange={(e) => setBuyerName(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-            />
-          </div>
-
-          <div className="md:col-span-4">
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              เลขประจำตัวผู้เสียภาษี 13 หลัก {requiresFullBuyerInfo ? '*' : '(ไม่บังคับ)'}
-            </label>
-            <input
-              type="text"
-              maxLength={13}
-              placeholder="ตัวเลข 13 หลัก"
-              value={buyerTaxId}
-              onChange={(e) => setBuyerTaxId(e.target.value)}
+              placeholder="เช่น 00012345 (เว้นว่างได้หากไม่มี)"
+              value={contractNumber}
+              onChange={(e) => setContractNumber(e.target.value)}
               className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
             />
           </div>
+        </div>
 
-          <div className="md:col-span-6">
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              ที่อยู่ผู้ซื้อ {requiresFullBuyerInfo ? '*' : '(ไม่บังคับ)'}
-            </label>
-            <input
-              type="text"
-              placeholder="บ้านเลขที่ ถนน แขวง/ตำบล เขต/อำเภอ จังหวัด รหัสไปรษณีย์"
-              value={buyerAddress}
-              onChange={(e) => setBuyerAddress(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-            />
-          </div>
-
-          <div className="md:col-span-3">
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              สำนักงานใหญ่ / สาขา
-            </label>
-            <div className="flex gap-1.5">
-              <select
-                value={buyerBranchType}
-                onChange={(e) => {
-                  const val = e.target.value as BranchType;
-                  setBuyerBranchType(val);
-                  if (val === 'HEAD_OFFICE') setBuyerBranchCode('00000');
-                }}
-                className="w-full px-2 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-              >
-                <option value="HEAD_OFFICE">สำนักงานใหญ่</option>
-                <option value="BRANCH">สาขา</option>
-              </select>
-              {buyerBranchType === 'BRANCH' && (
+        {(requiresFullBuyerInfo || showOptionalStaxCustomer) && (
+          <div className="space-y-4">
+            {/* Search existing customer by Name, Phone, or Tax ID */}
+            <div className="relative">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                ค้นหาลูกค้าเดิม (ชื่อ, เบอร์โทร, หรือเลขผู้เสียภาษี)
+              </label>
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
-                  maxLength={5}
-                  placeholder="00001"
-                  value={buyerBranchCode}
-                  onChange={(e) => setBuyerBranchCode(e.target.value)}
-                  className="w-20 px-2 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                  value={customerSearchText}
+                  onFocus={() => setShowCustomerSuggestions(true)}
+                  onChange={(e) => {
+                    setCustomerSearchText(e.target.value);
+                    setShowCustomerSuggestions(true);
+                  }}
+                  placeholder="พิมพ์ชื่อลูกค้า เบอร์โทร หรือเลขผู้เสียภาษีเพื่อดึงข้อมูลอัตโนมัติ..."
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-lg bg-slate-50 dark:bg-slate-950"
                 />
+              </div>
+
+              {showCustomerSuggestions && matchingCustomers.length > 0 && (
+                <div className="mt-1 p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg max-h-48 overflow-y-auto z-20 space-y-1">
+                  {matchingCustomers.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => handleApplyCustomer(c)}
+                      className="w-full text-left px-3 py-2 text-xs hover:bg-blue-50 dark:hover:bg-slate-800 rounded-md flex items-center justify-between"
+                    >
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {c.companyName || c.name}
+                      </span>
+                      <span className="text-slate-500 font-mono">
+                        {c.phone ? `โทร: ${c.phone} ` : ''}
+                        {c.taxId ? `· เลขภาษี: ${c.taxId}` : ''}
+                      </span>
+                    </button>
+                  ))}
+                  <div className="pt-1 border-t border-slate-100 dark:border-slate-800 text-right">
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomerSuggestions(false)}
+                      className="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-800"
+                    >
+                      ปิดรายการค้นหา
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
-          </div>
 
-          <div className="md:col-span-3">
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              เบอร์โทรศัพท์ (ไม่บังคับ)
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
+              <div className="md:col-span-5">
+                <label
+                  htmlFor="customer-name-input"
+                  className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  ชื่อลูกค้า / บริษัท {requiresFullBuyerInfo ? '*' : ''}
+                </label>
+                <input
+                  id="customer-name-input"
+                  type="text"
+                  aria-invalid={Boolean(invalidFieldIds['customer-name-input'])}
+                  placeholder="ชื่อ-นามสกุล หรือ ชื่อบริษัท"
+                  value={buyerName}
+                  onChange={(e) => {
+                    setBuyerName(e.target.value);
+                    clearFieldInvalid('customer-name-input');
+                  }}
+                  className={`w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border ${
+                    invalidFieldIds['customer-name-input']
+                      ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                      : 'border-slate-300 dark:border-slate-700'
+                  }`}
+                />
+              </div>
+
+              <div className="md:col-span-4">
+                <label
+                  htmlFor="customer-phone-input"
+                  className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  เบอร์โทรศัพท์
+                </label>
+                <input
+                  id="customer-phone-input"
+                  type="text"
+                  placeholder="08X-XXX-XXXX"
+                  value={buyerPhone}
+                  onChange={(e) => setBuyerPhone(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                />
+              </div>
+
+              <div className="md:col-span-3">
+                <label
+                  htmlFor="customer-type-select"
+                  className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  ประเภทลูกค้า
+                </label>
+                <select
+                  id="customer-type-select"
+                  value={customerType}
+                  onChange={(e) => setCustomerType(e.target.value as CustomerType)}
+                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                >
+                  <option value="INDIVIDUAL">บุคคลธรรมดา</option>
+                  <option value="ORGANIZATION">นิติบุคคล / บริษัท</option>
+                </select>
+              </div>
+
+              {requiresFullBuyerInfo && (
+                <>
+                  <div className="md:col-span-6">
+                    <label
+                      htmlFor="customer-address-input"
+                      className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      ที่อยู่ *
+                    </label>
+                    <input
+                      id="customer-address-input"
+                      type="text"
+                      aria-invalid={Boolean(invalidFieldIds['customer-address-input'])}
+                      placeholder="เลขที่ ถนน แขวง/ตำบล เขต/อำเภอ จังหวัด รหัสไปรษณีย์"
+                      value={buyerAddress}
+                      onChange={(e) => {
+                        setBuyerAddress(e.target.value);
+                        clearFieldInvalid('customer-address-input');
+                      }}
+                      className={`w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border ${
+                        invalidFieldIds['customer-address-input']
+                          ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="md:col-span-3">
+                    <label
+                      htmlFor="customer-taxid-input"
+                      className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      เลขประจำตัวผู้เสียภาษี (13 หลัก) *
+                    </label>
+                    <input
+                      id="customer-taxid-input"
+                      type="text"
+                      maxLength={13}
+                      aria-invalid={Boolean(invalidFieldIds['customer-taxid-input'])}
+                      placeholder="ตัวเลข 13 หลัก"
+                      value={buyerTaxId}
+                      onChange={(e) => {
+                        setBuyerTaxId(e.target.value);
+                        clearFieldInvalid('customer-taxid-input');
+                      }}
+                      className={`w-full px-3 py-2 font-mono rounded-lg bg-white dark:bg-slate-950 border ${
+                        invalidFieldIds['customer-taxid-input']
+                          ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="md:col-span-3">
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      สาขา
+                    </label>
+                    <div className="flex gap-1.5">
+                      <select
+                        value={buyerBranchType}
+                        onChange={(e) => {
+                          const val = e.target.value as BranchType;
+                          setBuyerBranchType(val);
+                          if (val === 'HEAD_OFFICE') setBuyerBranchCode('00000');
+                        }}
+                        className="w-full px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                      >
+                        <option value="HEAD_OFFICE">สำนักงานใหญ่</option>
+                        <option value="BRANCH">สาขา</option>
+                      </select>
+                      {buyerBranchType === 'BRANCH' && (
+                        <input
+                          type="text"
+                          maxLength={5}
+                          placeholder="00001"
+                          value={buyerBranchCode}
+                          onChange={(e) => setBuyerBranchCode(e.target.value)}
+                          className="w-20 px-2 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                        />
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={saveCustomerToMaster}
+                onChange={(e) => setSaveCustomerToMaster(e.target.checked)}
+              />
+              <span>บันทึกข้อมูลลูกค้าไว้ใช้ครั้งต่อไป</span>
             </label>
-            <input
-              type="text"
-              placeholder="08X-XXX-XXXX"
-              value={buyerPhone}
-              onChange={(e) => setBuyerPhone(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-            />
           </div>
-        </div>
-
-        <div className="flex items-center justify-between pt-1 text-xs">
-          <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-            <input
-              type="checkbox"
-              checked={saveCustomerToMaster}
-              onChange={(e) => setSaveCustomerToMaster(e.target.checked)}
-            />
-            <UserPlus className="w-3.5 h-3.5 text-blue-600" />
-            <span>บันทึกข้อมูลลูกค้ารายนี้เก็บไว้ในทะเบียนลูกค้าสำหรับใช้งานครั้งถัดไป</span>
-          </label>
-        </div>
+        )}
       </section>
 
-      {/* Section C — รายการสินค้าและรายละเอียดเครื่องโทรศัพท์ */}
+      {/* Step 3: Product Entry (Section 9 — Default 4 columns + Optional "รายละเอียดสินค้าเพิ่มเติม") */}
       <section className="p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              ส่วนที่ 3 — รายการสินค้า / บริการ และหมายเลขเครื่อง (IMEI / Serial Number) *
-            </h2>
-            <p className="text-xs text-slate-500">
-              ระบุชื่อสินค้า จำนวน และราคาต่อหน่วย · คลิก &ldquo;ข้อมูลเครื่องโทรศัพท์ (IMEI / S/N)&rdquo; เพื่อบันทึก IMEI (เก็บเป็นข้อความ รักษาเลข 0 นำหน้า)
-            </p>
-          </div>
+          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            3. รายการสินค้า / บริการ
+          </h2>
 
           <button
+            id="add-item-btn"
             type="button"
             onClick={handleAddItem}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            เพิ่มรายการสินค้า / บริการ
+            เพิ่มรายการ
           </button>
         </div>
 
-        {/* Quick reuse of previous product descriptions */}
+        {/* Quick reuse of previously entered product descriptions */}
         {previousDescriptions.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="inline-flex items-center gap-1 text-slate-500 mr-1">
-              <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-              เลือกซ้ำรายการที่เคยขาย:
-            </span>
+            <span className="text-slate-500 mr-1">เลือกซ้ำรายการเดิม:</span>
             {previousDescriptions.slice(0, 4).map((preset, idx) => (
               <button
                 key={idx}
                 type="button"
                 onClick={() => {
-                  const targetId = items[items.length - 1]?.id;
+                  const targetIdx = items.length - 1;
+                  const targetId = items[targetIdx]?.id;
                   if (!targetId) return;
                   updateItemField(targetId, 'description', preset.description);
                   updateItemField(targetId, 'category', preset.category);
                   updateItemField(targetId, 'unitPriceSatang', preset.unitPriceSatang);
-                  if (preset.productCode) {
-                    updateItemField(targetId, 'productCode', preset.productCode);
-                  }
+                  clearFieldInvalid(`item-desc-${targetIdx}`);
+                  clearFieldInvalid(`item-price-${targetIdx}`);
                 }}
-                className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-slate-700 dark:text-slate-300 rounded-md transition-colors truncate max-w-[230px]"
+                className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-md transition-colors truncate max-w-[220px]"
               >
                 + {preset.description}
               </button>
@@ -973,10 +1509,17 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
           </div>
         )}
 
-        <div className="space-y-4">
+        {/* Default 4-Column Product Rows */}
+        <div className="space-y-3">
           {items.map((item, idx) => {
             const calcLine = totals.items[idx];
             const isExpanded = !!expandedDeviceItemIds[item.id];
+            const lineTotalSatang = calcLine
+              ? calcLine.lineGrandTotalSatang
+              : item.quantity * item.unitPriceSatang;
+            const descFieldId = `item-desc-${idx}`;
+            const qtyFieldId = `item-qty-${idx}`;
+            const priceFieldId = `item-price-${idx}`;
 
             return (
               <div
@@ -984,120 +1527,120 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                 className="p-4 bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3"
               >
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end">
-                  <div className="md:col-span-2">
-                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      หมวดหมู่สินค้า *
-                    </label>
-                    <select
-                      value={item.category}
-                      onChange={(e) =>
-                        updateItemField(item.id, 'category', e.target.value as ProductCategory)
-                      }
-                      className="w-full px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900"
+                  <div className="md:col-span-5">
+                    <label
+                      htmlFor={descFieldId}
+                      className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
                     >
-                      {PRODUCT_CATEGORIES.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="md:col-span-4">
-                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      ชื่อสินค้า / บริการ (รายการที่ {idx + 1}) *
+                      ชื่อสินค้า / บริการ *
                     </label>
                     <input
+                      id={descFieldId}
                       type="text"
-                      placeholder="เช่น iPhone 16 Pro Max 256GB หรือ บริการเปลี่ยนหน้าจอ"
+                      aria-invalid={Boolean(invalidFieldIds[descFieldId])}
+                      placeholder="เช่น iPhone 16 Pro 256GB หรือ เปลี่ยนหน้าจอ"
                       value={item.description}
-                      onChange={(e) => updateItemField(item.id, 'description', e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900"
+                      onChange={(e) => {
+                        updateItemField(item.id, 'description', e.target.value);
+                        clearFieldInvalid(descFieldId);
+                      }}
+                      className={`w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border ${
+                        invalidFieldIds[descFieldId]
+                          ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
                     />
                   </div>
 
-                  <div className="md:col-span-1">
-                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      จำนวน *
+                  <div className="md:col-span-2">
+                    <label
+                      htmlFor={qtyFieldId}
+                      className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      จำนวน
                     </label>
                     <input
+                      id={qtyFieldId}
                       type="number"
                       min={1}
+                      aria-invalid={Boolean(invalidFieldIds[qtyFieldId])}
                       value={item.quantity}
-                      onChange={(e) =>
-                        updateItemField(item.id, 'quantity', Math.max(1, Number(e.target.value) || 1))
-                      }
-                      className="w-full px-2.5 py-2 font-mono text-right border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 tabular-nums"
+                      onChange={(e) => {
+                        updateItemField(
+                          item.id,
+                          'quantity',
+                          Math.max(1, Number(e.target.value) || 1)
+                        );
+                        clearFieldInvalid(qtyFieldId);
+                      }}
+                      className={`w-full px-3 py-2 font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border ${
+                        invalidFieldIds[qtyFieldId]
+                          ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
                     />
                   </div>
 
                   <div className="md:col-span-2">
-                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      ราคา/หน่วย (บาท) *
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={satangToBaht(item.unitPriceSatang)}
-                      onChange={(e) =>
-                        updateItemField(item.id, 'unitPriceSatang', bahtToSatang(e.target.value))
-                      }
-                      className="w-full px-2.5 py-2 font-mono text-right border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 tabular-nums"
-                    />
-                  </div>
-
-                  <div className="md:col-span-1">
-                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      ส่วนลด (บาท)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={satangToBaht(item.discountSatang)}
-                      onChange={(e) =>
-                        updateItemField(item.id, 'discountSatang', bahtToSatang(e.target.value))
-                      }
-                      className="w-full px-2 py-2 font-mono text-right border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 tabular-nums"
-                    />
-                  </div>
-
-                  <div className="md:col-span-2">
-                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      ประเภทภาษี
-                    </label>
-                    <select
-                      value={item.taxTreatment}
-                      disabled={!settings.isVatRegistered}
-                      onChange={(e) =>
-                        updateItemField(item.id, 'taxTreatment', e.target.value as TaxTreatment)
-                      }
-                      className="w-full px-2 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900"
+                    <label
+                      htmlFor={priceFieldId}
+                      className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
                     >
-                      <option value="STANDARD">VAT {settings.defaultVatRate}%</option>
-                      <option value="ZERO_RATED">VAT 0% (Zero-Rated)</option>
-                      <option value="EXEMPT">ยกเว้น VAT (Exempt)</option>
-                    </select>
+                      ราคาต่อหน่วย
+                    </label>
+                    <input
+                      id={priceFieldId}
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      aria-invalid={Boolean(invalidFieldIds[priceFieldId])}
+                      value={satangToBaht(item.unitPriceSatang)}
+                      onChange={(e) => {
+                        updateItemField(
+                          item.id,
+                          'unitPriceSatang',
+                          bahtToSatang(e.target.value)
+                        );
+                        clearFieldInvalid(priceFieldId);
+                      }}
+                      className={`w-full px-3 py-2 font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border ${
+                        invalidFieldIds[priceFieldId]
+                          ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <span className="block font-medium text-slate-500 mb-1">ยอดรวม</span>
+                    <div className="px-3 py-2 font-mono font-bold tabular-nums text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-right">
+                      ฿{formatSatang(lineTotalSatang)}
+                    </div>
+                  </div>
+
+                  <div className="md:col-span-1 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={items.length <= 1}
+                      onClick={() => handleRemoveItem(item.id)}
+                      aria-label={`ลบรายการที่ ${idx + 1}`}
+                      className="p-2 text-slate-400 hover:text-red-600 disabled:opacity-30 rounded-lg"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
 
-                {/* Action bar for line item: toggle optional IMEI section, reorder, remove */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                {/* Expandable section: "รายละเอียดสินค้าเพิ่มเติม" */}
+                <div className="pt-1 flex items-center justify-between">
                   <button
                     type="button"
-                    onClick={() =>
-                      setExpandedDeviceItemIds((prev) => ({
-                        ...prev,
-                        [item.id]: !prev[item.id],
-                      }))
-                    }
-                    className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium hover:underline"
+                    onClick={() => toggleExpandItemDetails(item.id)}
+                    aria-expanded={isExpanded}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
                   >
                     <Smartphone className="w-3.5 h-3.5" />
-                    <span>
-                      ข้อมูลเครื่องโทรศัพท์ / IMEI / Serial / การรับประกัน (ไม่บังคับ)
-                    </span>
+                    <span>รายละเอียดสินค้าเพิ่มเติม</span>
                     {isExpanded ? (
                       <ChevronUp className="w-3.5 h-3.5" />
                     ) : (
@@ -1105,147 +1648,197 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                     )}
                   </button>
 
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-                      ฐานภาษี: ฿{formatSatang(calcLine?.taxBaseSatang || 0)} · VAT: ฿
-                      {formatSatang(calcLine?.vatAmountSatang || 0)} · รวม:{' '}
-                      <strong className="text-slate-900 dark:text-white">
-                        ฿{formatSatang(calcLine?.lineGrandTotalSatang || 0)}
-                      </strong>
-                    </span>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => handleMoveItem(idx, -1)}
-                        aria-label={`เลื่อนรายการที่ ${idx + 1} ขึ้น`}
-                        className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30"
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === items.length - 1}
-                        onClick={() => handleMoveItem(idx, 1)}
-                        aria-label={`เลื่อนรายการที่ ${idx + 1} ลง`}
-                        className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30"
-                      >
-                        ↓
-                      </button>
-                      <button
-                        type="button"
-                        disabled={items.length <= 1}
-                        onClick={() => handleRemoveItem(item.id)}
-                        aria-label={`ลบรายการที่ ${idx + 1}`}
-                        className="p-1 text-red-600 hover:text-red-700 disabled:opacity-30"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
+                  {item.devices &&
+                    item.devices.some((d) => d.imei1 || d.serialNumber) && (
+                      <span className="text-[11px] font-mono text-slate-500">
+                        ระบุ IMEI/SN แล้ว{' '}
+                        {
+                          item.devices.filter((d) => d.imei1 || d.serialNumber)
+                            .length
+                        }{' '}
+                        เครื่อง
+                      </span>
+                    )}
                 </div>
 
-                {/* Collapsible Optional Mobile Device Details */}
                 {isExpanded && (
                   <div className="p-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg space-y-3 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-700 dark:text-slate-300">
-                        รายละเอียดเครื่องโทรศัพท์มือถือ / แท็บเล็ต (เว้นว่างได้สำหรับอุปกรณ์เสริมหรือบริการซ่อม)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => addDeviceSlotToItem(item.id)}
-                        className="text-blue-600 hover:underline font-medium"
-                      >
-                        + เพิ่มหมายเลขเครื่อง (กรณีรายการเดียวมีหลายเครื่อง)
-                      </button>
-                    </div>
-
                     {(item.devices && item.devices.length > 0
                       ? item.devices
-                      : [{ id: 'dev-0' }]
+                      : [{ id: `dev-0`, condition: 'NEW' as const }]
                     ).map((dev, devIdx) => (
                       <div
                         key={dev.id || devIdx}
-                        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 first:border-none first:pt-0"
+                        className="space-y-2.5 pb-3 border-b border-slate-100 dark:border-slate-800 last:border-none last:pb-0"
                       >
-                        <div>
-                          <label className="block text-slate-500 mb-0.5">
-                            IMEI 1 (เครื่องที่ {devIdx + 1})
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="เช่น 358901234567890"
-                            value={dev.imei1 || ''}
-                            onChange={(e) =>
-                              updateDeviceField(item.id, devIdx, 'imei1', e.target.value)
-                            }
-                            className="w-full px-2.5 py-1.5 font-mono border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                          />
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-700 dark:text-slate-300">
+                            ข้อมูลเครื่องที่ {devIdx + 1} (ไม่บังคับ)
+                          </span>
+                          {(item.devices || []).length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeDeviceSlotFromItem(item.id, devIdx)}
+                              className="text-red-600 hover:underline text-[11px]"
+                            >
+                              ลบเครื่องนี้
+                            </button>
+                          )}
                         </div>
-                        <div>
-                          <label className="block text-slate-500 mb-0.5">IMEI 2 (ถ้ามี)</label>
-                          <input
-                            type="text"
-                            placeholder="IMEI ซิม 2"
-                            value={dev.imei2 || ''}
-                            onChange={(e) =>
-                              updateDeviceField(item.id, devIdx, 'imei2', e.target.value)
-                            }
-                            className="w-full px-2.5 py-1.5 font-mono border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                          />
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2.5">
+                          <div>
+                            <label className="block text-slate-500 mb-1">ยี่ห้อ (Brand)</label>
+                            <input
+                              type="text"
+                              placeholder="เช่น Apple, Samsung"
+                              value={dev.brand || ''}
+                              onChange={(e) =>
+                                updateDeviceField(item.id, devIdx, 'brand', e.target.value)
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-500 mb-1">รุ่น (Model)</label>
+                            <input
+                              type="text"
+                              placeholder="เช่น iPhone 16 Pro"
+                              value={dev.model || ''}
+                              onChange={(e) =>
+                                updateDeviceField(item.id, devIdx, 'model', e.target.value)
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-500 mb-1">ความจุ (Storage)</label>
+                            <input
+                              type="text"
+                              placeholder="เช่น 256GB"
+                              value={dev.storageCapacity || ''}
+                              onChange={(e) =>
+                                updateDeviceField(
+                                  item.id,
+                                  devIdx,
+                                  'storageCapacity',
+                                  e.target.value
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-500 mb-1">สี (Color)</label>
+                            <input
+                              type="text"
+                              placeholder="เช่น Natural Titanium"
+                              value={dev.color || ''}
+                              onChange={(e) =>
+                                updateDeviceField(item.id, devIdx, 'color', e.target.value)
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-500 mb-1">สภาพสินค้า</label>
+                            <select
+                              value={dev.condition || 'NEW'}
+                              onChange={(e) =>
+                                updateDeviceField(
+                                  item.id,
+                                  devIdx,
+                                  'condition',
+                                  e.target.value as 'NEW' | 'USED'
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            >
+                              <option value="NEW">เครื่องใหม่ (มือ 1)</option>
+                              <option value="USED">เครื่องมือสอง</option>
+                            </select>
+                          </div>
                         </div>
-                        <div>
-                          <label className="block text-slate-500 mb-0.5">Serial Number (S/N)</label>
-                          <input
-                            type="text"
-                            placeholder="หมายเลขซีเรียล"
-                            value={dev.serialNumber || ''}
-                            onChange={(e) =>
-                              updateDeviceField(item.id, devIdx, 'serialNumber', e.target.value)
-                            }
-                            className="w-full px-2.5 py-1.5 font-mono border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-500 mb-0.5">ยี่ห้อ / รุ่น</label>
-                          <input
-                            type="text"
-                            placeholder="เช่น Apple iPhone 16"
-                            value={dev.brand || ''}
-                            onChange={(e) =>
-                              updateDeviceField(item.id, devIdx, 'brand', e.target.value)
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-500 mb-0.5">ความจุ / สี / สภาพ</label>
-                          <input
-                            type="text"
-                            placeholder="256GB / Titanium / มือ 1"
-                            value={dev.storageCapacity || ''}
-                            onChange={(e) =>
-                              updateDeviceField(item.id, devIdx, 'storageCapacity', e.target.value)
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-500 mb-0.5">การรับประกัน</label>
-                          <input
-                            type="text"
-                            placeholder="ประกันศูนย์ 1 ปี"
-                            value={dev.warrantyPeriod || ''}
-                            onChange={(e) =>
-                              updateDeviceField(item.id, devIdx, 'warrantyPeriod', e.target.value)
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                          />
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2.5">
+                          <div>
+                            <label className="block text-slate-500 mb-1">IMEI 1</label>
+                            <input
+                              type="text"
+                              placeholder="เลข IMEI 15 หลัก"
+                              value={dev.imei1 || ''}
+                              onChange={(e) =>
+                                updateDeviceField(item.id, devIdx, 'imei1', e.target.value)
+                              }
+                              className="w-full px-2.5 py-1.5 font-mono border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-500 mb-1">IMEI 2</label>
+                            <input
+                              type="text"
+                              placeholder="ถ้ามี"
+                              value={dev.imei2 || ''}
+                              onChange={(e) =>
+                                updateDeviceField(item.id, devIdx, 'imei2', e.target.value)
+                              }
+                              className="w-full px-2.5 py-1.5 font-mono border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-500 mb-1">Serial Number</label>
+                            <input
+                              type="text"
+                              placeholder="หมายเลขเครื่อง S/N"
+                              value={dev.serialNumber || ''}
+                              onChange={(e) =>
+                                updateDeviceField(item.id, devIdx, 'serialNumber', e.target.value)
+                              }
+                              className="w-full px-2.5 py-1.5 font-mono border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-500 mb-1">การรับประกัน</label>
+                            <input
+                              type="text"
+                              placeholder="เช่น ประกันศูนย์ 1 ปี"
+                              value={dev.warrantyPeriod || ''}
+                              onChange={(e) =>
+                                updateDeviceField(
+                                  item.id,
+                                  devIdx,
+                                  'warrantyPeriod',
+                                  e.target.value
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-500 mb-1">หมายเหตุเครื่อง</label>
+                            <input
+                              type="text"
+                              placeholder="เพิ่มเติม (ถ้ามี)"
+                              value={dev.notes || ''}
+                              onChange={(e) =>
+                                updateDeviceField(item.id, devIdx, 'notes', e.target.value)
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
                         </div>
                       </div>
                     ))}
+
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        type="button"
+                        onClick={() => addDeviceSlotToItem(item.id)}
+                        className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                      >
+                        + เพิ่มหมายเลขเครื่อง (กรณีขายหลายเครื่องในรายการเดียว)
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1254,171 +1847,283 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         </div>
       </section>
 
-      {/* Section D & E — การชำระเงิน และ สรุปยอดเงิน */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-6 p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-4">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            ส่วนที่ 4 — การชำระเงิน และหมายเหตุ (Payment & Notes)
-          </h2>
+      {/* Step 4: Payment and VAT Summary (Section 10) */}
+      <section className="p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left: Common Payment Methods & Collapsible Advanced Options */}
+          <div className="lg:col-span-7 space-y-4">
+            <div
+              id="payment-method-section"
+              className={`rounded-xl transition-colors ${
+                invalidFieldIds['payment-method-section']
+                  ? 'p-2.5 border border-red-400 bg-red-50/40 dark:bg-red-950/20'
+                  : ''
+              }`}
+            >
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 mb-2">
+                4. วิธีชำระเงิน
+              </h2>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {COMMON_PAYMENT_METHODS.map((pm) => {
+                  const active = !isUnpaidOrPartial && paymentMethod === pm.value;
+                  return (
+                    <button
+                      key={pm.label}
+                      type="button"
+                      onClick={() => {
+                        setIsUnpaidOrPartial(false);
+                        setPaymentMethod(pm.value);
+                        clearFieldInvalid('payment-method-section');
+                      }}
+                      className={`py-2.5 px-3 text-xs font-semibold rounded-lg border transition-colors ${
+                        active
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {pm.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            {PAYMENT_METHODS.map((m) => (
+            {/* Optional Discount Field */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  ส่วนลดท้ายบิล (บาท)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={documentDiscountBahtStr}
+                  onChange={(e) => setDocumentDiscountBahtStr(e.target.value)}
+                  className="w-full px-3 py-2 font-mono tabular-nums border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  หมายเหตุท้ายบิล (ถ้ามี)
+                </label>
+                <input
+                  type="text"
+                  placeholder="ระบุข้อความเพิ่มเติมบนบิล"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                />
+              </div>
+            </div>
+
+            {/* Collapsed Advanced Tax & Payment Options */}
+            <div>
               <button
-                key={m}
                 type="button"
-                onClick={() => setPaymentMethod(m)}
-                className={`py-2 px-3 rounded-lg border font-medium transition-colors whitespace-nowrap ${
-                  paymentMethod === m
-                    ? 'border-blue-600 bg-blue-600 text-white'
-                    : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                }`}
+                onClick={() => setShowAdvancedPaymentAndVat((s) => !s)}
+                aria-expanded={showAdvancedPaymentAndVat}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
               >
-                {m}
+                <span>ตัวเลือกภาษีและการชำระเงินเพิ่มเติม</span>
+                {showAdvancedPaymentAndVat ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
               </button>
-            ))}
+
+              {showAdvancedPaymentAndVat && (
+                <div className="mt-2 p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      วิธีคำนวณราคาสินค้า
+                    </label>
+                    <select
+                      value={pricingMode}
+                      onChange={(e) => setPricingMode(e.target.value as PricingMode)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900"
+                    >
+                      <option value="INCLUSIVE">ราคารวม VAT แล้ว (ค่าเริ่มต้น)</option>
+                      <option value="EXCLUSIVE">ราคาแยก VAT</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      ประเภทภาษีมูลค่าเพิ่ม
+                    </label>
+                    <select
+                      value={items[0]?.taxTreatment || 'STANDARD'}
+                      onChange={(e) => {
+                        const val = e.target.value as TaxTreatment;
+                        setItems((prev) =>
+                          prev.map((it) => ({
+                            ...it,
+                            taxTreatment: val,
+                            vatRate: val === 'STANDARD' ? settings.defaultVatRate : 0,
+                          }))
+                        );
+                      }}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900"
+                    >
+                      <option value="STANDARD">VAT {settings.defaultVatRate}% ปกติ</option>
+                      <option value="ZERO_RATED">VAT 0%</option>
+                      <option value="EXEMPT">ยกเว้น VAT</option>
+                    </select>
+                  </div>
+
+                  {documentType === 'TAX' && (
+                    <div className="sm:col-span-2 space-y-2 pt-1 border-t border-slate-200 dark:border-slate-800">
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isUnpaidOrPartial}
+                          onChange={(e) => setIsUnpaidOrPartial(e.target.checked)}
+                        />
+                        <span>รายการขายเชื่อ / ค้างชำระ (หรือชำระบางส่วน)</span>
+                      </label>
+                      {isUnpaidOrPartial && (
+                        <div>
+                          <label className="block text-slate-500 mb-1">
+                            ยอดที่รับชำระแล้ว (บาท) — เว้นว่างหรือใส่ 0 หากค้างชำระเต็มจำนวน
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={customPaidBahtStr}
+                            onChange={(e) => setCustomPaidBahtStr(e.target.value)}
+                            className="w-48 px-2.5 py-1.5 font-mono border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                ยอดรับชำระจริง (บาท) — เว้นว่างเพื่อรับเต็มจำนวน
-              </label>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                placeholder={satangToBaht(totals.grandTotalSatang).toFixed(2)}
-                value={customPaidBahtStr}
-                onChange={(e) => setCustomPaidBahtStr(e.target.value)}
-                className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                ยอดค้างชำระ (Outstanding)
-              </label>
-              <input
-                type="text"
-                disabled
-                value={`฿${formatSatang(outstandingSatang)}`}
-                className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-100 dark:bg-slate-800 tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div className="text-xs">
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              หมายเหตุท้ายเอกสาร (ไม่บังคับ)
-            </label>
-            <input
-              type="text"
-              placeholder="เช่น แถมฟิล์มกระจกฟรี / รับประกันร้าน 30 วัน"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
-            />
-          </div>
-        </section>
-
-        {/* Section E — สรุปยอดเงิน */}
-        <section className="lg:col-span-6 p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col justify-between space-y-4">
-          <div className="space-y-2.5 text-xs">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              ส่วนที่ 5 — สรุปยอดเงินและภาษีมูลค่าเพิ่ม (Financial Summary)
-            </h2>
-
-            <div className="flex justify-between">
-              <span className="text-slate-500">รวมเป็นเงินก่อนส่วนลด (Subtotal):</span>
-              <span className="font-mono font-semibold tabular-nums">
-                ฿{formatSatang(totals.subtotalSatang)}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">ส่วนลดท้ายบิลเพิ่มเติม (บาท):</span>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={documentDiscountBahtStr}
-                onChange={(e) => setDocumentDiscountBahtStr(e.target.value)}
-                className="w-28 px-2.5 py-1 text-right font-mono border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 tabular-nums"
-              />
-            </div>
-
-            <div className="flex justify-between">
-              <span className="text-slate-500">มูลค่าสินค้า/บริการคิดภาษี (Tax Base):</span>
-              <span className="font-mono font-semibold tabular-nums">
+          {/* Right: Simple 3-Line Financial Summary */}
+          <div className="lg:col-span-5 p-5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
+            <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400">
+              <span>ราคาก่อน VAT</span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                 ฿{formatSatang(totals.totalBeforeVatSatang)}
               </span>
             </div>
 
-            <div className="flex justify-between">
-              <span className="text-slate-500">
-                ภาษีมูลค่าเพิ่ม (VAT {settings.isVatRegistered ? settings.defaultVatRate : 0}%):
-              </span>
-              <span className="font-mono font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
+            <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400">
+              <span>ภาษีมูลค่าเพิ่ม ({settings.isVatRegistered ? `${settings.defaultVatRate}%` : '0%'})</span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                 ฿{formatSatang(totals.vatAmountSatang)}
               </span>
             </div>
 
-            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-baseline justify-between">
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-between items-baseline">
               <span className="text-sm font-bold text-slate-900 dark:text-white">
-                จำนวนเงินรวมทั้งสิ้น (Grand Total):
+                ยอดชำระทั้งหมด
               </span>
-              <span className="text-2xl font-bold font-mono text-blue-600 dark:text-blue-400 tabular-nums">
+              <span className="text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
                 ฿{formatSatang(totals.grandTotalSatang)}
               </span>
             </div>
 
-            <div className="p-2.5 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
-              <span className="text-slate-500">ตัวอักษร: </span>
-              <strong className="text-slate-900 dark:text-slate-100">
-                ({totals.thaiAmountInWords})
-              </strong>
+            <p className="text-right text-xs text-slate-500">
+              ({totals.thaiAmountInWords})
+            </p>
+          </div>
+        </div>
+
+        {/* Step 5: Document Actions (Section 11) */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          {isSubmitting && (
+            <div
+              role="status"
+              className="px-3.5 py-2 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs font-semibold text-blue-900 dark:text-blue-200 flex items-center gap-2"
+            >
+              <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
+              <span>
+                {submissionStageLabel || 'กำลังบันทึกเอกสาร...'} (ปิดปุ่มกดชั่วคราวเพื่อป้องกันการออกเลขซ้ำ)
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handlePreviewDraft}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50"
+              >
+                <Eye className="w-4 h-4" />
+                ดูตัวอย่าง
+              </button>
+
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleSaveAsDraft}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 rounded-lg transition-colors disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                บันทึกร่าง
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                id="btn-save-issue-doc"
+                type="button"
+                disabled={isSubmitting}
+                title={isSubmitting ? submissionStageLabel || 'กำลังบันทึกเอกสาร...' : undefined}
+                onClick={() => handleRequestIssue(false)}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 border-2 border-blue-600 hover:bg-blue-50 dark:hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isSubmitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-blue-600" />
+                )}
+                {isSubmitting ? 'กำลังบันทึก...' : 'บันทึกและออกเอกสาร'}
+              </button>
+
+              <button
+                id="btn-save-issue-and-print"
+                type="button"
+                disabled={isSubmitting}
+                title={isSubmitting ? submissionStageLabel || 'กำลังดำเนินการ...' : undefined}
+                onClick={() => handleRequestIssue(true)}
+                className="inline-flex items-center gap-1.5 px-6 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isSubmitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Printer className="w-4 h-4" />
+                )}
+                {isSubmitting ? 'กำลังดำเนินการ...' : 'ออกเอกสารและพิมพ์'}
+              </button>
             </div>
           </div>
+        </div>
+      </section>
 
-          {/* Section F — Actions */}
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={handleSaveAsDraft}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Save className="w-4 h-4" />
-              บันทึกฉบับร่าง
-            </button>
-
-            <button
-              type="button"
-              onClick={handlePreviewDraft}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Eye className="w-4 h-4" />
-              ดูตัวอย่าง A4
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleIssue(false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              ออกเอกสาร
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleIssue(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Printer className="w-4 h-4" />
-              บันทึกและพิมพ์ / PDF
-            </button>
-          </div>
-        </section>
-      </div>
+      {/* Pre-Issuance Thai Confirmation Dialog */}
+      {pendingConfirmation && (
+        <IssueConfirmationDialog
+          open={true}
+          summary={pendingConfirmation.summary}
+          openPrintAfter={pendingConfirmation.openPrintAfter}
+          isSubmitting={isSubmitting}
+          onCancel={() => {
+            if (!isSubmitting) setPendingConfirmation(null);
+          }}
+          onConfirm={handleConfirmIssue}
+        />
+      )}
     </div>
   );
 };

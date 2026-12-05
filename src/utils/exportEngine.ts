@@ -3,21 +3,23 @@ import JSZip from 'jszip';
 import {
   BackupManifest,
   FinancialDocument,
+  PrintLayoutMode,
   PurchaseVatRecord,
   ShopSettings,
-  UpdateManifest,
 } from '../types/minitax';
 import {
   aggregateSalesAndVatMetrics,
-  computeDeterministicChecksum,
-  computeExpectedManifestSignature,
   formatBuddhistDate,
   formatSatang,
   formatTaxPeriodThai,
   satangToBaht,
 } from './finance';
+import { sha256Hex } from './maintenance';
+import { generateDocumentPdfBytes, getCanonicalPdfRelativePath } from './pdfEngine';
+import { DEFAULT_PRINT_LAYOUT } from './printLayout';
 
 function triggerBlobDownload(blob: Blob, filename: string) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -37,7 +39,7 @@ export async function generateSalesVatWorkbookBuffer(
   periodLabel: string
 ): Promise<ArrayBuffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'MiniTax Lite V1.0 — Mobile Shop Edition';
+  wb.creator = 'MiniTax Lite V1.1 — Simple Mobile Shop Edition';
   wb.created = new Date();
 
   const ws = wb.addWorksheet('รายงานภาษีขาย');
@@ -56,6 +58,7 @@ export async function generateSalesVatWorkbookBuffer(
     'วัน/เดือน/ปี',
     'เลขที่ใบกำกับภาษี',
     'ประเภท',
+    'เลขที่สัญญา',
     'ชื่อผู้ซื้อสินค้า/ผู้รับบริการ',
     'เลขผู้เสียภาษีผู้ซื้อ',
     'สถานประกอบการ',
@@ -92,6 +95,7 @@ export async function generateSalesVatWorkbookBuffer(
       formatBuddhistDate(doc.taxDate),
       doc.documentNumber,
       doc.documentType,
+      doc.contractNumber || '',
       doc.status === 'CANCELLED' ? `${doc.buyerSnapshot.name} (ยกเลิก)` : doc.buyerSnapshot.name,
       doc.buyerSnapshot.taxId || '-',
       doc.buyerSnapshot.branchType === 'HEAD_OFFICE'
@@ -111,12 +115,76 @@ export async function generateSalesVatWorkbookBuffer(
     '',
     '',
     '',
+    '',
     'รวมทั้งสิ้น',
     satangToBaht(totalBaseSatang),
     satangToBaht(totalVatSatang),
     satangToBaht(totalGrandSatang),
     '',
   ]);
+
+  return await wb.xlsx.writeBuffer();
+}
+
+/**
+ * Generate Document Register & Sales Summary Workbook as ExcelJS Buffer
+ */
+export async function generateDocumentRegisterWorkbookBuffer(
+  settings: ShopSettings,
+  documents: FinancialDocument[],
+  periodLabel: string
+): Promise<ArrayBuffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'MiniTax Lite V1.1 — Simple Mobile Shop Edition';
+  wb.created = new Date();
+
+  const ws = wb.addWorksheet('ทะเบียนเอกสาร');
+  ws.addRow([`ทะเบียนเอกสารทั้งหมด — ${settings.legalName || settings.shopName}`]);
+  ws.addRow([`ช่วงเวลา: ${periodLabel}`]);
+  ws.addRow([]);
+  ws.addRow([
+    'ลำดับ',
+    'วันที่ออกเอกสาร',
+    'เลขที่เอกสาร',
+    'ประเภท',
+    'เลขที่สัญญา',
+    'ลูกค้า',
+    'รายการสินค้า / IMEI',
+    'วิธีชำระเงิน',
+    'ราคาก่อน VAT (บาท)',
+    'ภาษีมูลค่าเพิ่ม (บาท)',
+    'ยอดรวม (บาท)',
+    'สถานะ',
+  ]);
+
+  documents
+    .filter((d) => d.status !== 'DRAFT')
+    .forEach((doc, idx) => {
+      const itemSummary = doc.items
+        .map((it) => {
+          const imeis = (it.devices || [])
+            .map((dev) => dev.imei1 || dev.serialNumber)
+            .filter(Boolean)
+            .join('/');
+          return imeis ? `${it.description} [IMEI:${imeis}]` : it.description;
+        })
+        .join(', ');
+
+      ws.addRow([
+        idx + 1,
+        formatBuddhistDate(doc.issueDate),
+        doc.documentNumber,
+        doc.documentType,
+        doc.contractNumber || '',
+        doc.buyerSnapshot.name,
+        itemSummary,
+        doc.paymentMethod,
+        satangToBaht(doc.totalBeforeVatSatang),
+        satangToBaht(doc.vatAmountSatang),
+        satangToBaht(doc.grandTotalSatang),
+        doc.status === 'ISSUED' ? 'ปกติ' : doc.status === 'CANCELLED' ? 'ยกเลิก' : 'ออกแทนแล้ว',
+      ]);
+    });
 
   return await wb.xlsx.writeBuffer();
 }
@@ -130,7 +198,7 @@ export async function generatePurchaseVatWorkbookBuffer(
   periodLabel: string
 ): Promise<ArrayBuffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'MiniTax Lite V1.0 — Mobile Shop Edition';
+  wb.creator = 'MiniTax Lite V1.1 — Simple Mobile Shop Edition';
   const ws = wb.addWorksheet('รายงานภาษีซื้อ');
 
   ws.addRow([`รายงานภาษีซื้อ — ${settings.legalName || settings.shopName}`]);
@@ -230,108 +298,30 @@ export async function exportPurchaseVatToExcel(
 }
 
 /**
- * Build standalone archival HTML document representation for individual invoices/receipts inside ZIP packages
- */
-function buildArchivalDocumentHtml(doc: FinancialDocument): string {
-  const rowsHtml = doc.items
-    .map(
-      (item, i) => `
-      <tr>
-        <td style="padding:6px;border:1px solid #cbd5e1;text-align:center;">${i + 1}</td>
-        <td style="padding:6px;border:1px solid #cbd5e1;">
-          <div><strong>${item.description}</strong></div>
-          ${
-            item.devices && item.devices.length > 0
-              ? item.devices
-                  .map(
-                    (d) =>
-                      `<div style="font-size:11px;color:#475569;">IMEI: ${d.imei1 || '-'}${
-                        d.imei2 ? ` / ${d.imei2}` : ''
-                      } | S/N: ${d.serialNumber || '-'}</div>`
-                  )
-                  .join('')
-              : ''
-          }
-        </td>
-        <td style="padding:6px;border:1px solid #cbd5e1;text-align:right;">${item.quantity}</td>
-        <td style="padding:6px;border:1px solid #cbd5e1;text-align:right;">${formatSatang(
-          item.unitPriceSatang
-        )}</td>
-        <td style="padding:6px;border:1px solid #cbd5e1;text-align:right;">${formatSatang(
-          item.discountSatang
-        )}</td>
-        <td style="padding:6px;border:1px solid #cbd5e1;text-align:right;">${formatSatang(
-          item.lineGrandTotalSatang
-        )}</td>
-      </tr>`
-    )
-    .join('');
-
-  return `<!doctype html>
-<html lang="th">
-<head>
-<meta charset="utf-8" />
-<title>${doc.documentNumber}</title>
-<style>
-  body { font-family: 'Sarabun', 'Noto Sans Thai', sans-serif; color: #0f172a; padding: 24px; }
-  table { width: 100%; border-collapse: collapse; margin-top: 16px; }
-</style>
-</head>
-<body>
-  <h2>${doc.sellerSnapshot.legalName || doc.sellerSnapshot.shopName}</h2>
-  <p>${doc.sellerSnapshot.address}<br/>เลขประจำตัวผู้เสียภาษีอากร: ${doc.sellerSnapshot.taxId}</p>
-  <hr/>
-  <h3>เลขที่เอกสาร: ${doc.documentNumber} (${doc.documentType}) — วันที่: ${formatBuddhistDate(
-    doc.issueDate,
-    true
-  )}</h3>
-  <p><strong>ผู้ซื้อ:</strong> ${doc.buyerSnapshot.name} | เลขผู้เสียภาษี: ${
-    doc.buyerSnapshot.taxId || '-'
-  }<br/>ที่อยู่: ${doc.buyerSnapshot.address || '-'}</p>
-  <table>
-    <thead>
-      <tr style="background:#f1f5f9;">
-        <th>#</th><th>รายการสินค้า/บริการ</th><th>จำนวน</th><th>ราคาต่อหน่วย</th><th>ส่วนลด</th><th>จำนวนเงิน</th>
-      </tr>
-    </thead>
-    <tbody>${rowsHtml}</tbody>
-  </table>
-  <p style="text-align:right;margin-top:16px;">
-    มูลค่าก่อนภาษี: <strong>${formatSatang(doc.totalBeforeVatSatang)} บาท</strong><br/>
-    ภาษีมูลค่าเพิ่ม 7%: <strong>${formatSatang(doc.vatAmountSatang)} บาท</strong><br/>
-    จำนวนเงินรวมทั้งสิ้น: <strong>${formatSatang(doc.grandTotalSatang)} บาท (${
-    doc.thaiAmountInWords
-  })</strong>
-  </p>
-</body>
-</html>`;
-}
-
-/**
- * One-Click Accountant Export Package (Section 30)
- * Generates e.g. MiniTax_2569-11.zip with structured folders and Excel/HTML-PDF reports.
+ * One-Click Accountant Export Package
+ * Generates MiniTax_{BE_PERIOD}.zip with Excel reports (including contractNumber) and REAL PDF files.
  */
 export async function generateAccountantExportPackageZip(params: {
   settings: ShopSettings;
   documents: FinancialDocument[];
   purchaseVatRecords: PurchaseVatRecord[];
-  periodKey: string; // e.g. '2026-11' or '2026'
-  includeSalesVat: boolean;
-  includePurchaseVat: boolean;
-  includeSalesSummary: boolean;
-  includeDocumentCopies: boolean;
-  includeCancelledDocs: boolean;
-}): Promise<{ fileName: string; warnings: string[] }> {
+  periodKey: string;
+  includeSalesVat?: boolean;
+  includePurchaseVat?: boolean;
+  includeSalesSummary?: boolean;
+  includeDocumentCopies?: boolean;
+  includeCancelledDocs?: boolean;
+}): Promise<{ fileName: string; warnings: string[]; pdfCount: number }> {
   const {
     settings,
     documents,
     purchaseVatRecords,
     periodKey,
-    includeSalesVat,
-    includePurchaseVat,
-    includeSalesSummary,
-    includeDocumentCopies,
-    includeCancelledDocs,
+    includeSalesVat = true,
+    includePurchaseVat = true,
+    includeSalesSummary = true,
+    includeDocumentCopies = true,
+    includeCancelledDocs = true,
   } = params;
 
   const zip = new JSZip();
@@ -359,6 +349,13 @@ export async function generateAccountantExportPackageZip(params: {
     zip.file('01_รายงานภาษีขาย.xlsx', salesBuf);
   }
 
+  const regBuf = await generateDocumentRegisterWorkbookBuffer(
+    settings,
+    filteredDocs,
+    periodLabelThai
+  );
+  zip.file('02_ทะเบียนเอกสารและสรุปยอดขาย.xlsx', regBuf);
+
   if (includePurchaseVat) {
     const purchaseBuf = await generatePurchaseVatWorkbookBuffer(
       settings,
@@ -385,6 +382,7 @@ export async function generateAccountantExportPackageZip(params: {
       `ร้านค้า: ${settings.legalName || settings.shopName}`,
       `เลขประจำตัวผู้เสียภาษีอากร: ${settings.taxId}`,
       `--------------------------------------------------`,
+      `ยอดขายรวมภาษี (Gross Sales): ${formatSatang(metrics.grossSalesSatang)} บาท`,
       `ยอดขายไม่รวมภาษีมูลค่าเพิ่ม: ${formatSatang(metrics.salesExclVatSatang)} บาท`,
       `ภาษีขาย (Output VAT): ${formatSatang(metrics.outputVatSatang)} บาท`,
       `ภาษีซื้อขอคืนได้ (Deductible Input VAT): ${formatSatang(deductibleInputVat)} บาท`,
@@ -393,25 +391,27 @@ export async function generateAccountantExportPackageZip(params: {
         estimatedNetVat >= 0 ? 'ประมาณการภาษีที่ต้องชำระ' : 'ประมาณการภาษีชำระเกิน'
       })`,
       ``,
-      `หมายเหตุทางกฎหมาย: ข้อมูลนี้เป็นประมาณการภาษีมูลค่าเพิ่มสุทธิเพื่อเตรียมส่งให้สำนักงานบัญชีตรวจสอบ ไม่ใช่แบบ ภ.พ.30 ที่ยื่นต่อกรมสรรพากรโดยอัตโนมัติ`,
+      `หมายเหตุทางกฎหมาย: ข้อมูลนี้เป็นประมาณการภาษีมูลค่าเพิ่มสุทธิเพื่อเตรียมส่งให้สำนักงานบัญชีตรวจสอบ ไม่ใช่แบบ ภ.พ.30 ที่ยื่นต่อกรมสรรพากรโดยอัตโนมัติ และไฟล์ PDF ในชุดนี้เป็นเอกสารใบกำกับภาษี/ใบเสร็จรับเงินทั่วไป ไม่ใช่ e-Tax Invoice ที่รับรองโดยกรมสรรพากร`,
     ].join('\n');
 
     zip.file('07_สรุปภาษีมูลค่าเพิ่ม.txt', summaryText);
   }
 
+  let pdfCount = 0;
   if (includeDocumentCopies) {
     const taxFolder = zip.folder('08_ใบกำกับภาษี');
     const recFolder = zip.folder('09_ใบเสร็จรับเงิน');
     const cnDnFolder = zip.folder('10_ใบลดหนี้และใบเพิ่มหนี้');
 
     for (const doc of filteredDocs) {
-      const html = buildArchivalDocumentHtml(doc);
+      const pdfBytes = await generateDocumentPdfBytes(doc, settings, 'COPY');
+      pdfCount++;
       if (['TAX', 'STAX', 'TR'].includes(doc.documentType)) {
-        taxFolder?.file(`${doc.documentNumber}.html`, html);
+        taxFolder?.file(`${doc.documentNumber}.pdf`, pdfBytes);
       } else if (doc.documentType === 'REC') {
-        recFolder?.file(`${doc.documentNumber}.html`, html);
+        recFolder?.file(`${doc.documentNumber}.pdf`, pdfBytes);
       } else if (['CN', 'DN'].includes(doc.documentType)) {
-        cnDnFolder?.file(`${doc.documentNumber}.html`, html);
+        cnDnFolder?.file(`${doc.documentNumber}.pdf`, pdfBytes);
       }
     }
   }
@@ -423,14 +423,13 @@ export async function generateAccountantExportPackageZip(params: {
       cancelled,
       `เอกสารยกเลิก (${periodLabelThai})`
     );
-    zip.file('11_เอกสารยกเลิก.xlsx', cancelledBuf);
+    zip.file('11_ทะเบียนเอกสารยกเลิก.xlsx', cancelledBuf);
   }
 
-  // Check missing purchase attachments
   const missingAttachments = filteredPurchase.filter((p) => p.attachments.length === 0);
   if (missingAttachments.length > 0) {
     warnings.push(
-      `มีรายการภาษีซื้อ ${missingAttachments.length} รายการที่ยังไม่ได้แนบไฟล์สแกนใบกำกับภาษีซื้อต้นฉบับในโฟลเดอร์ 12_หลักฐานภาษีซื้อ`
+      `มีรายการภาษีซื้อ ${missingAttachments.length} รายการที่ยังไม่ได้แนบไฟล์ใบกำกับภาษีซื้อต้นฉบับในโฟลเดอร์ 12_หลักฐานภาษีซื้อ`
     );
   }
 
@@ -439,7 +438,11 @@ export async function generateAccountantExportPackageZip(params: {
     p.attachments.forEach((att) => {
       zipFolder12?.file(
         `${p.invoiceNumber}_${att.fileName}.meta.json`,
-        JSON.stringify({ invoiceNumber: p.invoiceNumber, supplier: p.supplierName, attachment: att }, null, 2)
+        JSON.stringify(
+          { invoiceNumber: p.invoiceNumber, supplier: p.supplierName, attachment: att },
+          null,
+          2
+        )
       );
     });
   });
@@ -448,78 +451,280 @@ export async function generateAccountantExportPackageZip(params: {
   const fileName = `MiniTax_${bePeriod}.zip`;
   triggerBlobDownload(blob, fileName);
 
-  return { fileName, warnings };
+  return { fileName, warnings, pdfCount };
 }
 
 /**
- * Generate Complete System Backup Archive ZIP (Section 37)
+ * Generate Complete System Backup Archive ZIP with real SHA-256 hashes in manifest.json.
  */
+export async function buildSystemBackupZipBytes(params: {
+  manifest: BackupManifest;
+  fullJsonState: string;
+  settings: ShopSettings;
+  documents?: FinancialDocument[];
+}): Promise<{ zipBytes: Uint8Array; verifiedManifest: BackupManifest }> {
+  const zip = new JSZip();
+  const manifestFiles: BackupManifest['files'] = [];
+
+  const configStr = JSON.stringify(params.settings, null, 2);
+  zip.file('config.json', configStr);
+  manifestFiles.push({
+    path: 'config.json',
+    checksum: await sha256Hex(configStr),
+    sizeBytes: new TextEncoder().encode(configStr).byteLength,
+  });
+
+  zip.folder('Data')?.file('minitax.db.snapshot.json', params.fullJsonState);
+  manifestFiles.push({
+    path: 'Data/minitax.db.snapshot.json',
+    checksum: await sha256Hex(params.fullJsonState),
+    sizeBytes: new TextEncoder().encode(params.fullJsonState).byteLength,
+  });
+
+  if (params.documents && params.documents.length > 0) {
+    for (const doc of params.documents) {
+      if (doc.status === 'DRAFT') continue;
+      const relPath = getCanonicalPdfRelativePath(doc);
+      const pdfBytes = await generateDocumentPdfBytes(doc, params.settings, 'ORIGINAL');
+      zip.file(relPath, pdfBytes);
+      manifestFiles.push({
+        path: relPath,
+        checksum: await sha256Hex(pdfBytes),
+        sizeBytes: pdfBytes.byteLength,
+      });
+    }
+  } else {
+    zip
+      .folder('Documents')
+      ?.file('README.txt', 'โฟลเดอร์จัดเก็บเอกสาร PDF แยกตามปี พ.ศ. และเดือน');
+  }
+
+  zip.folder('Attachments')?.file('README.txt', 'โฟลเดอร์จัดเก็บหลักฐานใบกำกับภาษีซื้อ');
+  if (params.settings.logoDataUrl) {
+    zip.folder('Assets')?.file('shop_logo.txt', params.settings.logoDataUrl);
+  } else {
+    zip.folder('Assets');
+  }
+  zip.folder('Reports');
+
+  const verifiedManifest: BackupManifest = {
+    ...params.manifest,
+    files: manifestFiles,
+  };
+  zip.file('manifest.json', JSON.stringify(verifiedManifest, null, 2));
+
+  const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+  return { zipBytes, verifiedManifest };
+}
+
 export async function downloadSystemBackupZip(params: {
   fileName: string;
   manifest: BackupManifest;
   fullJsonState: string;
   settings: ShopSettings;
-}) {
-  const zip = new JSZip();
-  zip.file('manifest.json', JSON.stringify(params.manifest, null, 2));
-  zip.file('config.json', JSON.stringify(params.settings, null, 2));
-  zip.folder('Data')?.file('minitax.db.snapshot.json', params.fullJsonState);
-  zip.folder('Documents')?.file('README.txt', 'โฟลเดอร์จัดเก็บสำเนาเอกสารใบกำกับภาษีและใบเสร็จรับเงินแยกตามปี พ.ศ. และเดือน');
-  zip.folder('PurchaseAttachments')?.file('README.txt', 'โฟลเดอร์จัดเก็บหลักฐานใบกำกับภาษีซื้อ');
-  zip.folder('Assets');
-  zip.folder('Templates');
-  zip.folder('Reports');
-
-  const blob = await zip.generateAsync({ type: 'blob' });
+  documents?: FinancialDocument[];
+}): Promise<BackupManifest> {
+  const { zipBytes, verifiedManifest } = await buildSystemBackupZipBytes(params);
+  const blob = new Blob([zipBytes as unknown as BlobPart], { type: 'application/zip' });
   triggerBlobDownload(blob, params.fileName);
+  return verifiedManifest;
 }
 
 /**
- * Generate a Signed or Unsigned Sample Offline Update ZIP Package (Section 42) so users/testers can test offline update validation
+ * Verify and extract a System Backup ZIP or JSON snapshot for safe restoration.
  */
-export async function downloadSampleOfflineUpdateZip(mode: 'VALID_SIGNED' | 'TAMPERED' | 'DOWNGRADE') {
+export async function parseAndVerifyBackupFile(
+  file: File | { name: string; arrayBuffer: () => Promise<ArrayBuffer> }
+): Promise<{
+  ok: boolean;
+  fileName: string;
+  backupDate: string;
+  docCount: number;
+  verifiedFileCount: number;
+  rawJson: string;
+  errorTh?: string;
+}> {
+  const lower = file.name.toLowerCase();
+  const buffer = await file.arrayBuffer();
+
+  if (lower.endsWith('.json')) {
+    const rawJson = new TextDecoder('utf-8').decode(new Uint8Array(buffer));
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (!parsed.settings || !Array.isArray(parsed.documents)) {
+        return {
+          ok: false,
+          fileName: file.name,
+          backupDate: '',
+          docCount: 0,
+          verifiedFileCount: 0,
+          rawJson: '',
+          errorTh: 'ไฟล์ JSON ไม่มีโครงสร้างฐานข้อมูล MiniTax Lite ที่ถูกต้อง',
+        };
+      }
+      return {
+        ok: true,
+        fileName: file.name,
+        backupDate: parsed.manifest?.exportedAt?.slice(0, 10) || new Date().toISOString().slice(0, 10),
+        docCount: parsed.documents.length,
+        verifiedFileCount: 1,
+        rawJson,
+      };
+    } catch {
+      return {
+        ok: false,
+        fileName: file.name,
+        backupDate: '',
+        docCount: 0,
+        verifiedFileCount: 0,
+        rawJson: '',
+        errorTh: 'ไม่สามารถอ่านไฟล์ JSON ได้ รูปแบบไฟล์ไม่ถูกต้อง',
+      };
+    }
+  }
+
+  if (!lower.endsWith('.zip')) {
+    return {
+      ok: false,
+      fileName: file.name,
+      backupDate: '',
+      docCount: 0,
+      verifiedFileCount: 0,
+      rawJson: '',
+      errorTh: 'กรุณาเลือกไฟล์สำรองข้อมูลนามสกุล .zip หรือ .json',
+    };
+  }
+
+  try {
+    const zip = await JSZip.loadAsync(buffer);
+    const manifestEntry = zip.file('manifest.json');
+    const snapshotEntry = zip.file('Data/minitax.db.snapshot.json');
+    if (!manifestEntry || !snapshotEntry) {
+      return {
+        ok: false,
+        fileName: file.name,
+        backupDate: '',
+        docCount: 0,
+        verifiedFileCount: 0,
+        rawJson: '',
+        errorTh: 'ไฟล์ Backup ZIP ไม่สมบูรณ์ (ไม่พบ manifest.json หรือ Data/minitax.db.snapshot.json)',
+      };
+    }
+
+    const manifest = JSON.parse(await manifestEntry.async('string')) as BackupManifest;
+    let verifiedCount = 0;
+    for (const f of manifest.files || []) {
+      const entry = zip.file(f.path);
+      if (!entry) {
+        return {
+          ok: false,
+          fileName: file.name,
+          backupDate: '',
+          docCount: 0,
+          verifiedFileCount: verifiedCount,
+          rawJson: '',
+          errorTh: `ไฟล์สำรองข้อมูลไม่ครบถ้วน: ขาดไฟล์ ${f.path}`,
+        };
+      }
+      if (/^[0-9a-f]{64}$/i.test(f.checksum)) {
+        const bytes = await entry.async('uint8array');
+        const actual = await sha256Hex(bytes);
+        if (actual.toLowerCase() !== f.checksum.toLowerCase()) {
+          return {
+            ok: false,
+            fileName: file.name,
+            backupDate: '',
+            docCount: 0,
+            verifiedFileCount: verifiedCount,
+            rawJson: '',
+            errorTh: `ไฟล์ ${f.path} ในชุดสำรองข้อมูลเสียหาย (SHA-256 ไม่ตรงกัน)`,
+          };
+        }
+      }
+      verifiedCount++;
+    }
+
+    const rawJson = await snapshotEntry.async('string');
+    const parsed = JSON.parse(rawJson);
+    return {
+      ok: true,
+      fileName: file.name,
+      backupDate: manifest.createdAt?.slice(0, 10) || parsed.manifest?.exportedAt?.slice(0, 10) || '',
+      docCount: Array.isArray(parsed.documents) ? parsed.documents.length : 0,
+      verifiedFileCount: verifiedCount,
+      rawJson,
+    };
+  } catch {
+    return {
+      ok: false,
+      fileName: file.name,
+      backupDate: '',
+      docCount: 0,
+      verifiedFileCount: 0,
+      rawJson: '',
+      errorTh: 'ไม่สามารถเปิดไฟล์ Backup ZIP ได้ ไฟล์อาจเสียหาย',
+    };
+  }
+}
+
+/**
+ * Build a ZIP archive containing individual PDF files for every selected document.
+ * Preserves exact selection order and avoids blocking UI on large batches (e.g. 100 docs).
+ */
+export async function generateBulkDocumentsPdfZipBlob(params: {
+  documents: FinancialDocument[];
+  settings: ShopSettings;
+  copyMode?: 'ORIGINAL' | 'COPY';
+  layout?: PrintLayoutMode;
+}): Promise<{ blob: Blob; fileName: string; fileCount: number }> {
+  const { documents, settings, copyMode = 'ORIGINAL' } = params;
+  if (!documents || documents.length === 0) {
+    throw new Error('กรุณาเลือกอย่างน้อย 1 เอกสารสำหรับส่งออก ZIP');
+  }
+
+  const activeLayout = params.layout || settings.printLayout || DEFAULT_PRINT_LAYOUT;
   const zip = new JSZip();
-  const exeSimContent =
-    mode === 'TAMPERED'
-      ? 'MiniTax.exe-binary-TAMPERED-PAYLOAD'
-      : 'MiniTax.exe-binary-v1.1.0-official-release';
-  const expectedExeChecksum = computeDeterministicChecksum(
-    'MiniTax.exe-binary-v1.1.0-official-release'
-  );
+  const manifestLines: string[] = [
+    `MiniTax Lite V1.1 — PDF Batch Archive`,
+    `GeneratedAt: ${new Date().toISOString()}`,
+    `TotalDocuments: ${documents.length}`,
+    `Layout: ${activeLayout}`,
+    '',
+  ];
 
-  const manifest: UpdateManifest = {
-    packageFormatVersion: '1.0',
-    applicationIdentifier: 'com.minitax.lite.mobileshop',
-    targetApplicationVersion: mode === 'DOWNGRADE' ? '0.9.0' : '1.1.0',
-    minimumSupportedSourceVersion: '1.0.0',
-    supportedOs: 'win32-x64',
-    supportedArchitecture: 'x64',
-    requiredDatabaseSchemaVersion: 1,
-    targetDatabaseSchemaVersion: 1,
-    releaseDate: '2026-11-26',
-    authorizedFilePaths: ['Application/MiniTax.exe'],
-    fileChecksums: {
-      'Application/MiniTax.exe': expectedExeChecksum,
-    },
-    migrationRequirements: [],
-    releaseNotesTh:
-      'MiniTax Lite V1.1.0 — Mobile Shop Edition:\n1. เพิ่มประสิทธิภาพการค้นหาหมายเลขเครื่อง IMEI สำหรับฐานข้อมูลมากกว่า 100,000 รายการ\n2. ปรับปรุงชุดส่งออกเอกสารสำนักงานบัญชีรายเดือนและรายปี\n3. รักษาข้อมูลเดิมและลำดับเลขที่เอกสารทั้งหมด 100%',
-  };
+  for (let i = 0; i < documents.length; i++) {
+    const doc = documents[i];
+    const pdfBytes = await generateDocumentPdfBytes(doc, settings, copyMode, activeLayout);
+    const safeDocNo = (doc.documentNumber || `DOC-${i + 1}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const orderPrefix = String(i + 1).padStart(3, '0');
+    const pdfName = `${orderPrefix}_${safeDocNo}.pdf`;
+    zip.file(pdfName, pdfBytes);
+    manifestLines.push(
+      `${orderPrefix}. ${doc.documentNumber} | ${doc.issueDate} | ${doc.buyerSnapshot.name} | THB ${formatSatang(
+        doc.grandTotalSatang
+      )}`
+    );
 
-  const signature = computeExpectedManifestSignature(manifest);
+    if ((i + 1) % 15 === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
 
-  zip.file('update-manifest.json', JSON.stringify(manifest, null, 2));
-  zip.file('manifest.sig', signature);
-  zip.file('release-notes-th.txt', manifest.releaseNotesTh);
-  zip.folder('Application')?.file('MiniTax.exe', exeSimContent);
-
-  const fileName =
-    mode === 'VALID_SIGNED'
-      ? 'MiniTax_Update_V1.1.0.zip'
-      : mode === 'TAMPERED'
-      ? 'MiniTax_Update_V1.1.0_TAMPERED.zip'
-      : 'MiniTax_Update_V0.9.0_DOWNGRADE.zip';
-
+  zip.file('manifest.txt', manifestLines.join('\n'));
   const blob = await zip.generateAsync({ type: 'blob' });
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const fileName = `MiniTax_PDF_Batch_${documents.length}docs_${stamp}.zip`;
+
+  return { blob, fileName, fileCount: documents.length };
+}
+
+export async function exportBulkDocumentsPdfZip(params: {
+  documents: FinancialDocument[];
+  settings: ShopSettings;
+  copyMode?: 'ORIGINAL' | 'COPY';
+  layout?: PrintLayoutMode;
+}): Promise<{ fileName: string; fileCount: number }> {
+  const { blob, fileName, fileCount } = await generateBulkDocumentsPdfZipBlob(params);
   triggerBlobDownload(blob, fileName);
+  return { fileName, fileCount };
 }

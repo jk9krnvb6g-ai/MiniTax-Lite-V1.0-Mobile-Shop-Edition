@@ -1,5 +1,5 @@
--- MiniTax Lite V1.0 — Mobile Shop Edition
--- Production SQLite Schema (minitax.db) — Schema Version 1
+-- MiniTax Lite V1.1 — Mobile Shop Edition (SAM-DEV V1.3 Desktop Adaptation)
+-- Production SQLite Schema (minitax.db) — Schema Version 2
 -- All monetary values are stored as INTEGER Satang (1 THB = 100 Satang).
 
 PRAGMA foreign_keys = ON;
@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS documents (
   vat_rate NUMERIC NOT NULL,
   seller_snapshot_json TEXT NOT NULL,
   buyer_snapshot_json TEXT NOT NULL,
+  contract_number TEXT,
   subtotal_satang INTEGER NOT NULL,
   item_discount_total_satang INTEGER NOT NULL,
   document_discount_satang INTEGER NOT NULL,
@@ -220,6 +221,7 @@ CREATE INDEX IF NOT EXISTS idx_documents_tax_period ON documents(tax_period);
 CREATE INDEX IF NOT EXISTS idx_documents_type ON documents(document_type);
 CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status);
 CREATE INDEX IF NOT EXISTS idx_documents_transaction_id ON documents(transaction_id);
+CREATE INDEX IF NOT EXISTS idx_documents_contract_number ON documents(contract_number);
 CREATE INDEX IF NOT EXISTS idx_customers_tax_id ON customers(tax_id);
 CREATE INDEX IF NOT EXISTS idx_device_imei1 ON device_identifiers(imei_1);
 CREATE INDEX IF NOT EXISTS idx_device_imei2 ON device_identifiers(imei_2);
