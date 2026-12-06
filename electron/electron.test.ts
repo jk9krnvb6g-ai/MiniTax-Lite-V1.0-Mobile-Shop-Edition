@@ -310,7 +310,7 @@ test('5. JSON UTF-8 without BOM guarantee and legacy BOM config compatibility', 
   }
 });
 
-test('6. Windows CI workflow uses pwsh for UTF-8 blocks, pure ASCII for PS 5.1 blocks, and GITHUB_WORKSPACE smoke staging', () => {
+test('6. Windows CI workflow uses pwsh for UTF-8 blocks, pure ASCII for PS 5.1 blocks, GITHUB_WORKSPACE smoke staging, and atomic result JSON verification', () => {
   const wfPath = path.join(ROOT_DIR, '.github', 'workflows', 'windows-portable.yml');
   const wf = fs.readFileSync(wfPath, 'utf8');
 
@@ -321,10 +321,19 @@ test('6. Windows CI workflow uses pwsh for UTF-8 blocks, pure ASCII for PS 5.1 b
   assert.ok(wf.includes('$env:GITHUB_WORKSPACE'), 'Smoke test must stage outside TEMP under GITHUB_WORKSPACE');
   assert.equal(wf.includes('$env:RUNNER_TEMP'), true); // Only checked in leak assertion, NOT as Extract target
   assert.equal(wf.includes('Expand-Archive -Path "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -DestinationPath $env:RUNNER_TEMP'), false);
-  assert.ok(wf.includes('WaitForExit(60000)'), 'CI must wait for smoke test EXE completion with timeout');
+  assert.ok(wf.includes('--smoke-run-id=$runId'), 'CI must pass unique --smoke-run-id per smoke run');
+  assert.ok(wf.includes('--smoke-result-file=$resultFile'), 'CI must pass --smoke-result-file independent of STDOUT');
+  assert.ok(wf.includes('Read-SafeLogText'), 'CI must normalize null/empty STDOUT and STDERR logs before regex usage');
+  assert.ok(wf.includes('$null -eq $raw'), 'CI must guard null Get-Content -Raw output cleanly');
+  assert.ok(wf.includes('Win32_Process'), 'CI must track spawned MiniTax.exe child processes for Single Portable');
+  assert.ok(wf.includes('testStatus -ne "PASS"') && wf.includes('applicationReady -ne $true'), 'CI must validate machine-readable JSON pass criteria strictly');
+  assert.ok(wf.includes('Launcher-to-Ready') && wf.includes('InternalStartup') && wf.includes('ProcessShutdown') && wf.includes('TotalSmokeTestExecution'), 'CI must separate startup, shutdown, and smoke execution metrics');
+  assert.ok(wf.includes('ci-diagnostics'), 'CI must preserve diagnostic logs under release/ci-diagnostics');
+  assert.ok(wf.includes('if: always()'), 'Artifact upload step must preserve diagnostics on failure');
+  assert.equal(wf.includes('continue-on-error'), false, 'CI must NEVER use continue-on-error to hide benchmark failures');
   assert.ok(wf.includes('MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip'), 'CI must build Fast Portable ZIP');
   assert.ok(wf.includes('startup-performance.log'), 'CI must verify startup-performance.log output');
-  assert.ok(wf.includes('-le 5'), 'CI must benchmark 5 cold and 5 warm launches');
+  assert.ok(wf.includes('-le 5'), 'CI must benchmark 5 cold-flag and 5 warm-flag launches');
   assert.equal(/[—–“”‘’]/.test(wf), false, 'Workflow YAML must not contain Unicode dashes or smart quotes in PS syntax');
 
   // Verify PowerShell maintenance script BOM, Unpacked Portable detection, and pure UTF-8 encoding writer
@@ -456,6 +465,54 @@ test('8. Pre-migration mandatory backup, composite indexes, bounded startup snap
     } catch {
       // ignore
     }
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('9. Atomic smoke test result writer emits BOM-free JSON cleanly without leftover temp files', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'minitax-smoke-json-test-'));
+  try {
+    const resultPath = path.join(tempRoot, 'nested', 'smoke_result.json');
+    const payload = {
+      runId: 'run-abc-123',
+      applicationVersion: '1.1.0',
+      distributionMode: 'SINGLE_PORTABLE',
+      startupKind: 'COLD_START',
+      startupDurationMs: 1420.5,
+      totalSmokeTestMs: 1685.2,
+      memoryRssMb: 129.4,
+      databasePath: path.join(tempRoot, 'Data', 'minitax.db'),
+      databaseUuid: 'uuid-test-999',
+      schemaVersion: 2,
+      journalMode: 'wal',
+      integrityResult: 'ok',
+      applicationReady: true,
+      testStatus: 'PASS'
+    };
+
+    const writtenPath = mainBackend.writeSmokeTestResultAtomically(resultPath, payload);
+    assert.equal(writtenPath, path.resolve(resultPath));
+
+    const bytes = fs.readFileSync(resultPath);
+    assert.notEqual(
+      bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf,
+      true,
+      'Atomic smoke result JSON must NOT have UTF-8 BOM'
+    );
+
+    const parsed = JSON.parse(bytes.toString('utf8'));
+    assert.equal(parsed.runId, 'run-abc-123');
+    assert.equal(parsed.applicationVersion, '1.1.0');
+    assert.equal(parsed.distributionMode, 'SINGLE_PORTABLE');
+    assert.equal(parsed.schemaVersion, 2);
+    assert.equal(parsed.journalMode, 'wal');
+    assert.equal(parsed.integrityResult, 'ok');
+    assert.equal(parsed.applicationReady, true);
+    assert.equal(parsed.testStatus, 'PASS');
+
+    const dirEntries = fs.readdirSync(path.dirname(resultPath));
+    assert.deepEqual(dirEntries, ['smoke_result.json'], 'No temporary files may remain after atomic rename');
+  } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });

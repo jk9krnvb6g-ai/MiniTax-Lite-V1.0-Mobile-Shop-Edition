@@ -2002,7 +2002,39 @@ function runBackgroundStartupMaintenance(db, dirs, profiler = null) {
   return backgroundMaintenancePromise;
 }
 
+function writeSmokeTestResultAtomically(resultFilePath, payload) {
+  if (!resultFilePath) return null;
+  const resolvedTarget = path.resolve(String(resultFilePath));
+  const parentDir = path.dirname(resolvedTarget);
+  if (!fs.existsSync(parentDir)) {
+    fs.mkdirSync(parentDir, { recursive: true });
+  }
+  const tmpPath = `${resolvedTarget}.tmp.${process.pid}.${Date.now()}`;
+  const serialized = `${JSON.stringify(payload, null, 2)}\n`;
+  try {
+    fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8' });
+    fs.renameSync(tmpPath, resolvedTarget);
+    return resolvedTarget;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
+  }
+}
+
 async function runHeadlessSmokeTest() {
+  const smokeRunId =
+    parseCliFlag('smoke-run-id') ||
+    (typeof crypto.randomUUID === 'function'
+      ? `smoke-${crypto.randomUUID()}`
+      : `smoke-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+  const smokeResultFile = parseCliFlag('smoke-result-file');
+
   const profiler = createStartupProfiler(PROCESS_START_NS);
   profiler.record('Electron Initialization');
 
@@ -2016,15 +2048,37 @@ async function runHeadlessSmokeTest() {
     profiler
   });
   if (!db) {
-    console.error(`[SMOKE_TEST_FAIL] SQLite init failed: ${dbInitError}`);
+    const errMsg = `SQLite init failed: ${dbInitError || 'unknown error'}`;
+    try {
+      if (smokeResultFile) {
+        writeSmokeTestResultAtomically(smokeResultFile, {
+          runId: smokeRunId,
+          applicationVersion: maintenance.MINITAX_APP_VERSION,
+          distributionMode: getDistributionMode(),
+          applicationReady: false,
+          testStatus: 'FAIL',
+          error: errMsg,
+          completedAt: new Date().toISOString()
+        });
+      }
+    } catch {
+      // ignore write failure during abort
+    }
+    console.error(`[SMOKE_TEST_FAIL] runId=${smokeRunId} ${errMsg}`);
     app.exit(1);
     return;
   }
 
+  let closedDb = false;
   try {
     const journalMode = String(db.pragma('journal_mode', { simple: true }) || '').toLowerCase();
     if (journalMode !== 'wal') {
       throw new Error(`Expected SQLite WAL mode, got: ${journalMode}`);
+    }
+
+    const integrityResult = String(db.pragma('integrity_check', { simple: true }) || '').toLowerCase();
+    if (integrityResult !== 'ok') {
+      throw new Error(`SQLite integrity_check failed: ${integrityResult}`);
     }
 
     if (!parsedConfig || !parsedConfig.version) {
@@ -2050,6 +2104,15 @@ async function runHeadlessSmokeTest() {
       if (!exists) {
         throw new Error(`Missing required SQLite table: ${tbl}`);
       }
+    }
+
+    const metaRow = db
+      .prepare('SELECT database_uuid, schema_version FROM app_metadata LIMIT 1')
+      .get();
+    if (!metaRow || !metaRow.database_uuid || Number(metaRow.schema_version) !== currentSchemaVersion) {
+      throw new Error(
+        `Invalid app_metadata state: uuid=${metaRow?.database_uuid || 'missing'}, schema=${metaRow?.schema_version}`
+      );
     }
 
     profiler.record('Automatic Backup', 0);
@@ -2085,19 +2148,73 @@ async function runHeadlessSmokeTest() {
       smokeWin.destroy();
     }
 
-    console.log(
-      `[SMOKE_TEST_PASS] version=${maintenance.MINITAX_APP_VERSION} schema=v${currentSchemaVersion} journal=${journalMode} config=${parsedConfig.version} mode=${perfSummary?.distributionMode || getDistributionMode()} startupKind=${perfSummary?.startupKind || 'COLD_START'} startupMs=${perfSummary?.totalStartupMs ?? 0} rssMb=${perfSummary?.rssMb ?? 0} root="${dirs.root}" db="${dirs.dbFile}" integrity=ok`
-    );
     db.close();
     dbInstance = null;
+    closedDb = true;
+
+    const totalSmokeTestMs = Number((Number(process.hrtime.bigint() - PROCESS_START_NS) / 1e6).toFixed(2));
+    const milestoneMap = {};
+    if (perfSummary && Array.isArray(perfSummary.milestones)) {
+      for (const m of perfSummary.milestones) {
+        milestoneMap[m.stage] = m.elapsedMs;
+      }
+    }
+
+    const smokePayload = {
+      runId: smokeRunId,
+      applicationVersion: maintenance.MINITAX_APP_VERSION,
+      distributionMode: perfSummary?.distributionMode || getDistributionMode(),
+      startupKind: perfSummary?.startupKind || 'COLD_START',
+      startupDurationMs: Number(perfSummary?.totalStartupMs ?? 0),
+      electronInitMs: milestoneMap['Electron Initialization'] ?? null,
+      rendererLoadMs: milestoneMap['Renderer Loading'] ?? null,
+      dashboardInitMs: milestoneMap['Dashboard Initialization'] ?? null,
+      totalSmokeTestMs,
+      memoryRssMb: Number(perfSummary?.rssMb ?? 0),
+      databasePath: dirs.dbFile,
+      databaseUuid: String(metaRow.database_uuid),
+      schemaVersion: Number(metaRow.schema_version),
+      journalMode,
+      integrityResult,
+      applicationReady: true,
+      testStatus: 'PASS',
+      completedAt: new Date().toISOString()
+    };
+
+    if (smokeResultFile) {
+      writeSmokeTestResultAtomically(smokeResultFile, smokePayload);
+    }
+
+    console.log(
+      `[SMOKE_TEST_PASS] runId=${smokeRunId} version=${smokePayload.applicationVersion} schema=v${smokePayload.schemaVersion} journal=${smokePayload.journalMode} config=${parsedConfig.version} mode=${smokePayload.distributionMode} startupKind=${smokePayload.startupKind} startupMs=${smokePayload.startupDurationMs} smokeMs=${smokePayload.totalSmokeTestMs} rssMb=${smokePayload.memoryRssMb} root="${dirs.root}" db="${dirs.dbFile}" integrity=${smokePayload.integrityResult}`
+    );
     app.exit(0);
   } catch (err) {
-    console.error(`[SMOKE_TEST_FAIL] ${err instanceof Error ? err.message : String(err)}`);
+    const errMsg = err instanceof Error ? err.message : String(err);
     try {
-      if (db && typeof db.close === 'function') db.close();
+      if (!closedDb && db && typeof db.close === 'function') {
+        db.close();
+        dbInstance = null;
+      }
     } catch {
-      // ignore
+      // ignore close error
     }
+    try {
+      if (smokeResultFile) {
+        writeSmokeTestResultAtomically(smokeResultFile, {
+          runId: smokeRunId,
+          applicationVersion: maintenance.MINITAX_APP_VERSION,
+          distributionMode: getDistributionMode(),
+          applicationReady: false,
+          testStatus: 'FAIL',
+          error: errMsg,
+          completedAt: new Date().toISOString()
+        });
+      }
+    } catch {
+      // ignore atomic failure write error
+    }
+    console.error(`[SMOKE_TEST_FAIL] runId=${smokeRunId} ${errMsg}`);
     app.exit(1);
   }
 }
@@ -2387,6 +2504,8 @@ if (app && !isUpdaterMode) {
 
 module.exports = {
   STARTUP_MILESTONE_NAMES,
+  parseCliFlag,
+  writeSmokeTestResultAtomically,
   getDistributionMode,
   createStartupProfiler,
   isTempOrAsarPath,

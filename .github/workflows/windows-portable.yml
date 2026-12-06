@@ -252,7 +252,7 @@ jobs:
             Write-Host "Verified $($pair.Label) ZIP structure and PS 5.1 Install/Check batch scripts."
           }
 
-      - name: 14. Run SQLite WAL persistence checks and 5x Cold + 5x Warm Startup Benchmarks
+      - name: 14. Run SQLite WAL persistence checks and 5x Cold-Flag + 5x Warm-Flag Startup Benchmarks
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -266,51 +266,237 @@ jobs:
           $tempLeakDb = Join-Path $env:TEMP "Data\minitax.db"
           $runnerTempLeakDb = if ($env:RUNNER_TEMP) { Join-Path $env:RUNNER_TEMP "Data\minitax.db" } else { "" }
 
+          $releaseDir = (Resolve-Path "release").Path
+          $diagDir = Join-Path $releaseDir "ci-diagnostics"
+          New-Item -ItemType Directory -Force -Path $diagDir | Out-Null
+
+          function Read-SafeLogText {
+            param([string]$FilePath)
+            if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+              return ""
+            }
+            $raw = Get-Content -LiteralPath $FilePath -Raw -ErrorAction SilentlyContinue
+            if ($null -eq $raw) {
+              return ""
+            }
+            return [string]$raw
+          }
+
           function Invoke-SmokeRun {
             param(
               [string]$PortableDir,
               [string]$RunLabel,
               [string]$PerfMode,
+              [string]$ExpectedMode,
               [bool]$SetPortableEnv
             )
             $smokeExe = Join-Path $PortableDir "MiniTax.exe"
-            $stdoutFile = Join-Path $stagingBase "${RunLabel}_stdout.log"
-            $stderrFile = Join-Path $stagingBase "${RunLabel}_stderr.log"
+            $runId = [Guid]::NewGuid().ToString("N")
+            $resultFile = Join-Path $stagingBase "result_${RunLabel}_${runId}.json"
+            $stdoutFile = Join-Path $diagDir "${RunLabel}_stdout.log"
+            $stderrFile = Join-Path $diagDir "${RunLabel}_stderr.log"
+            $diagResultCopy = Join-Path $diagDir "${RunLabel}_result.json"
+            $diagFailFile = Join-Path $diagDir "${RunLabel}_failure.txt"
+
+            foreach ($f in @($resultFile, $stdoutFile, $stderrFile, $diagResultCopy, $diagFailFile)) {
+              if (Test-Path -LiteralPath $f -PathType Leaf) {
+                Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+              }
+            }
+
             if ($SetPortableEnv) {
               $env:PORTABLE_EXECUTABLE_DIR = $PortableDir
             } else {
               Remove-Item Env:PORTABLE_EXECUTABLE_DIR -ErrorAction SilentlyContinue
             }
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $proc = Start-Process -FilePath $smokeExe -ArgumentList @("--smoke-test", "--perf-mode=$PerfMode") -WorkingDirectory $PortableDir -PassThru -NoNewWindow -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
-            $finished = $proc.WaitForExit(60000)
-            $sw.Stop()
-            if (-not $finished) {
-              try { $proc.Kill($true) } catch {}
-              throw "$RunLabel timed out after 60 seconds waiting for MiniTax.exe --smoke-test"
+
+            $totalSw = [System.Diagnostics.Stopwatch]::StartNew()
+            $shutdownSw = $null
+            $launcherToReadyMs = $null
+            $parsedResult = $null
+            $timedOut = $false
+
+            $proc = Start-Process `
+              -FilePath $smokeExe `
+              -ArgumentList @("--smoke-test", "--perf-mode=$PerfMode", "--smoke-run-id=$runId", "--smoke-result-file=$resultFile") `
+              -WorkingDirectory $PortableDir `
+              -PassThru `
+              -NoNewWindow `
+              -RedirectStandardOutput $stdoutFile `
+              -RedirectStandardError $stderrFile
+
+            try {
+              while ($true) {
+                if ($null -eq $parsedResult -and (Test-Path -LiteralPath $resultFile -PathType Leaf)) {
+                  try {
+                    $rawJson = [System.IO.File]::ReadAllText($resultFile, [System.Text.Encoding]::UTF8)
+                    if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
+                      $candidate = $rawJson | ConvertFrom-Json
+                      if ($null -ne $candidate -and $candidate.runId -eq $runId -and ($candidate.testStatus -eq "PASS" -or $candidate.testStatus -eq "FAIL")) {
+                        $parsedResult = $candidate
+                        $launcherToReadyMs = [math]::Round($totalSw.Elapsed.TotalMilliseconds, 1)
+                        $shutdownSw = [System.Diagnostics.Stopwatch]::StartNew()
+                      }
+                    }
+                  } catch {
+                    # Retry cleanly if writer is mid-rename
+                  }
+                }
+
+                $launcherAlive = -not $proc.HasExited
+                $childProcs = @(Get-CimInstance Win32_Process -Filter "Name = 'MiniTax.exe'" -ErrorAction SilentlyContinue | Where-Object {
+                  $_.CommandLine -and $_.CommandLine.Contains($runId)
+                })
+                $anyAlive = $launcherAlive -or ($childProcs.Count -gt 0)
+
+                if ($null -ne $parsedResult) {
+                  if (-not $anyAlive) {
+                    break
+                  }
+                } else {
+                  if (-not $anyAlive) {
+                    Start-Sleep -Milliseconds 250
+                    if (Test-Path -LiteralPath $resultFile -PathType Leaf) {
+                      try {
+                        $rawJson = [System.IO.File]::ReadAllText($resultFile, [System.Text.Encoding]::UTF8)
+                        if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
+                          $candidate = $rawJson | ConvertFrom-Json
+                          if ($null -ne $candidate -and $candidate.runId -eq $runId) {
+                            $parsedResult = $candidate
+                            $launcherToReadyMs = [math]::Round($totalSw.Elapsed.TotalMilliseconds, 1)
+                          }
+                        }
+                      } catch {}
+                    }
+                    break
+                  }
+                }
+
+                if ($totalSw.ElapsedMilliseconds -ge 60000) {
+                  $timedOut = $true
+                  break
+                }
+                Start-Sleep -Milliseconds 100
+              }
+            } finally {
+              $totalSw.Stop()
+              if ($null -ne $shutdownSw) { $shutdownSw.Stop() }
             }
-            $outText = if (Test-Path -LiteralPath $stdoutFile) { Get-Content -LiteralPath $stdoutFile -Raw } else { "" }
-            $errText = if (Test-Path -LiteralPath $stderrFile) { Get-Content -LiteralPath $stderrFile -Raw } else { "" }
-            if ($proc.ExitCode -ne 0) {
-              Write-Host "[$RunLabel stdout]`n$outText"
-              if ($errText) { Write-Host "[$RunLabel stderr]`n$errText" }
-              throw "$RunLabel exited with non-zero code $($proc.ExitCode)"
+
+            if ($timedOut) {
+              try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+              $lingering = @(Get-CimInstance Win32_Process -Filter "Name = 'MiniTax.exe'" -ErrorAction SilentlyContinue | Where-Object {
+                $_.CommandLine -and $_.CommandLine.Contains($runId)
+              })
+              foreach ($cp in $lingering) {
+                try { Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+              }
+            } else {
+              try { $null = $proc.WaitForExit(5000) } catch {}
             }
-            if ($outText -notmatch "\[SMOKE_TEST_PASS\]") {
-              throw "$RunLabel did not emit [SMOKE_TEST_PASS] marker"
+
+            if (Test-Path -LiteralPath $resultFile -PathType Leaf) {
+              Copy-Item -LiteralPath $resultFile -Destination $diagResultCopy -Force -ErrorAction SilentlyContinue
             }
-            $startupMsMatch = [regex]::Match($outText, "startupMs=([0-9.]+)")
-            $rssMatch = [regex]::Match($outText, "rssMb=([0-9.]+)")
+
+            $outText = Read-SafeLogText -FilePath $stdoutFile
+            $errText = Read-SafeLogText -FilePath $stderrFile
+            $exitCode = if ($proc.HasExited) { $proc.ExitCode } else { $null }
+
+            $failReasons = @()
+            if ($timedOut) {
+              $failReasons += "Timed out after 60000ms waiting for smoke test completion (runId=$runId)"
+            }
+            if ($null -eq $parsedResult) {
+              $failReasons += "Missing or unparseable atomic smoke test result JSON at $resultFile"
+            } else {
+              if ([string]$parsedResult.runId -ne $runId) {
+                $failReasons += "Result runId mismatch (expected=$runId, got=$($parsedResult.runId))"
+              }
+              if ([string]$parsedResult.testStatus -ne "PASS") {
+                $failReasons += "Smoke test reported testStatus=$($parsedResult.testStatus) error=$($parsedResult.error)"
+              }
+              if ($parsedResult.applicationReady -ne $true) {
+                $failReasons += "applicationReady was not true"
+              }
+              if ([string]$parsedResult.applicationVersion -ne "1.1.0") {
+                $failReasons += "Unexpected applicationVersion: $($parsedResult.applicationVersion)"
+              }
+              if ([string]$parsedResult.distributionMode -ne $ExpectedMode) {
+                $failReasons += "Expected distributionMode=$ExpectedMode, got $($parsedResult.distributionMode)"
+              }
+              if ([string]$parsedResult.integrityResult -ne "ok") {
+                $failReasons += "Expected integrityResult=ok, got $($parsedResult.integrityResult)"
+              }
+              if ([string]$parsedResult.journalMode -ne "wal") {
+                $failReasons += "Expected journalMode=wal, got $($parsedResult.journalMode)"
+              }
+              if ([int]$parsedResult.schemaVersion -ne 2) {
+                $failReasons += "Expected schemaVersion=2, got $($parsedResult.schemaVersion)"
+              }
+              if ([string]::IsNullOrWhiteSpace([string]$parsedResult.databaseUuid)) {
+                $failReasons += "databaseUuid was empty"
+              }
+              if ([double]$parsedResult.startupDurationMs -le 0) {
+                $failReasons += "startupDurationMs must be > 0 (got $($parsedResult.startupDurationMs))"
+              }
+              if ([double]$parsedResult.memoryRssMb -le 0) {
+                $failReasons += "memoryRssMb must be > 0 (got $($parsedResult.memoryRssMb))"
+              }
+              $expectedDb = [System.IO.Path]::GetFullPath((Join-Path $PortableDir "Data\minitax.db"))
+              $actualDb = if ($parsedResult.databasePath) { [System.IO.Path]::GetFullPath([string]$parsedResult.databasePath) } else { "" }
+              if (-not [string]::Equals($actualDb, $expectedDb, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $failReasons += "Database path mismatch (expected=$expectedDb, actual=$actualDb)"
+              }
+            }
+            if ($null -ne $exitCode -and $exitCode -ne 0) {
+              $failReasons += "Launcher exited with non-zero code $exitCode"
+            }
+
+            if ($failReasons.Count -gt 0) {
+              $diagDump = @(
+                "RunLabel: $RunLabel",
+                "RunId: $runId",
+                "ExpectedMode: $ExpectedMode",
+                "ExitCode: $exitCode",
+                "Reasons: $($failReasons -join '; ')",
+                "STDOUT:",
+                $(if ($outText) { $outText } else { "<empty>" }),
+                "STDERR:",
+                $(if ($errText) { $errText } else { "<empty>" })
+              ) -join "`n"
+              [System.IO.File]::WriteAllText($diagFailFile, $diagDump, [System.Text.UTF8Encoding]::new($false))
+              Write-Host $diagDump
+              throw "$RunLabel failed: $($failReasons -join ' | ')"
+            }
+
+            # Optional STDOUT sanity match only after strict null-safe normalization
+            if (-not [string]::IsNullOrWhiteSpace($outText)) {
+              $outMatch = [regex]::Match($outText, "startupMs=([0-9.]+)")
+              if ($outMatch.Success) {
+                Write-Host "[$RunLabel stdout matched startupMs=$($outMatch.Groups[1].Value)ms]"
+              }
+            }
+
+            $totalExecMs = [math]::Round($totalSw.Elapsed.TotalMilliseconds, 1)
+            $shutdownMs = if ($null -ne $shutdownSw) { [math]::Round($shutdownSw.Elapsed.TotalMilliseconds, 1) } else { 0.0 }
+
             return @{
-              wallMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
-              appMs = if ($startupMsMatch.Success) { [double]$startupMsMatch.Groups[1].Value } else { [math]::Round($sw.Elapsed.TotalMilliseconds, 1) }
-              rssMb = if ($rssMatch.Success) { [double]$rssMatch.Groups[1].Value } else { 0.0 }
-              stdout = $outText.Trim()
+              launcherToReadyMs = $launcherToReadyMs
+              internalStartupMs = [double]$parsedResult.startupDurationMs
+              processShutdownMs = $shutdownMs
+              totalExecMs = $totalExecMs
+              rssMb = [double]$parsedResult.memoryRssMb
+              databaseUuid = [string]$parsedResult.databaseUuid
+              distributionMode = [string]$parsedResult.distributionMode
             }
           }
 
           function Get-Stats {
             param([double[]]$Values)
+            if (-not $Values -or $Values.Count -eq 0) {
+              return @{ avg = 0.0; median = 0.0; max = 0.0 }
+            }
             $sorted = $Values | Sort-Object
             $avg = [math]::Round((($Values | Measure-Object -Average).Average), 1)
             $max = [math]::Round((($Values | Measure-Object -Maximum).Maximum), 1)
@@ -320,35 +506,47 @@ jobs:
           }
 
           try {
-            $benchLines = @("# MiniTax Lite V1.1 - Windows CI Startup Benchmark (ms)")
+            $benchLines = @(
+              "# MiniTax Lite V1.1 - Windows CI Startup Benchmark (ms)",
+              "# Note: Runs 1..5 use --perf-mode=cold and Runs 6..10 use --perf-mode=warm on the same Windows CI runner where OS disk cache may be warm across repeated launches."
+            )
 
             foreach ($target in @(
-              @{ Name = "FastPortable_Unpacked"; Dir = $fastDir; UseEnv = $false },
-              @{ Name = "SinglePortable_EXE"; Dir = $singleDir; UseEnv = $true }
+              @{ Name = "FastPortable_Unpacked"; Dir = $fastDir; ExpectedMode = "UNPACKED_PORTABLE"; UseEnv = $false },
+              @{ Name = "SinglePortable_EXE"; Dir = $singleDir; ExpectedMode = "SINGLE_PORTABLE"; UseEnv = $true }
             )) {
               $dir = $target.Dir
               $dbPath = Join-Path $dir "Data\minitax.db"
-              $coldWall = @()
-              $coldApp = @()
-              $warmWall = @()
-              $warmApp = @()
+              $firstLaunchReady = $null
+              $coldReady = @()
+              $warmReady = @()
+              $allInternalStartup = @()
+              $allShutdown = @()
+              $allTotalExec = @()
               $rssSamples = @()
 
               for ($i = 1; $i -le 5; $i++) {
-                $r = Invoke-SmokeRun -PortableDir $dir -RunLabel "$($target.Name)_cold_$i" -PerfMode "cold" -SetPortableEnv $target.UseEnv
-                $coldWall += $r.wallMs
-                $coldApp += $r.appMs
+                $r = Invoke-SmokeRun -PortableDir $dir -RunLabel "$($target.Name)_cold_$i" -PerfMode "cold" -ExpectedMode $target.ExpectedMode -SetPortableEnv $target.UseEnv
+                if ($i -eq 1) {
+                  $firstLaunchReady = $r.launcherToReadyMs
+                } else {
+                  $coldReady += $r.launcherToReadyMs
+                }
+                $allInternalStartup += $r.internalStartupMs
+                $allShutdown += $r.processShutdownMs
+                $allTotalExec += $r.totalExecMs
                 $rssSamples += $r.rssMb
-                if ($i -eq 1) { Write-Host $r.stdout }
               }
 
               $uuid1 = node -e "const DB=require('better-sqlite3'); const db=new DB(process.argv[1],{readonly:true}); const chk=db.pragma('integrity_check',{simple:true}); const jm=db.pragma('journal_mode',{simple:true}); const meta=db.prepare('SELECT database_uuid, schema_version FROM app_metadata LIMIT 1').get(); if(String(chk).toLowerCase()!=='ok') throw new Error('integrity_check='+chk); if(String(jm).toLowerCase()!=='wal') throw new Error('journal_mode='+jm); if(!meta || Number(meta.schema_version)!==2) throw new Error('unexpected schema_version'); console.log(meta.database_uuid); db.close();" "$dbPath"
               $uuid1 = $uuid1.Trim()
 
               for ($i = 1; $i -le 5; $i++) {
-                $r = Invoke-SmokeRun -PortableDir $dir -RunLabel "$($target.Name)_warm_$i" -PerfMode "warm" -SetPortableEnv $target.UseEnv
-                $warmWall += $r.wallMs
-                $warmApp += $r.appMs
+                $r = Invoke-SmokeRun -PortableDir $dir -RunLabel "$($target.Name)_warm_$i" -PerfMode "warm" -ExpectedMode $target.ExpectedMode -SetPortableEnv $target.UseEnv
+                $warmReady += $r.launcherToReadyMs
+                $allInternalStartup += $r.internalStartupMs
+                $allShutdown += $r.processShutdownMs
+                $allTotalExec += $r.totalExecMs
                 $rssSamples += $r.rssMb
               }
 
@@ -361,19 +559,25 @@ jobs:
               if (-not (Test-Path -LiteralPath $perfLog)) {
                 throw "$($target.Name): Missing System\Logs\startup-performance.log"
               }
+              Copy-Item -LiteralPath $perfLog -Destination (Join-Path $diagDir "$($target.Name)_startup-performance.log") -Force
               $perfLines = @(Get-Content -LiteralPath $perfLog)
               if ($perfLines.Count -lt 10) {
                 throw "$($target.Name): Expected at least 10 startup-performance.log entries, got $($perfLines.Count)"
               }
 
-              $cw = Get-Stats $coldWall
-              $ca = Get-Stats $coldApp
-              $ww = Get-Stats $warmWall
-              $wa = Get-Stats $warmApp
+              $cr = Get-Stats $coldReady
+              $wr = Get-Stats $warmReady
+              $is = Get-Stats $allInternalStartup
+              $sh = Get-Stats $allShutdown
+              $te = Get-Stats $allTotalExec
               $rssAvg = [math]::Round((($rssSamples | Measure-Object -Average).Average), 1)
-              $summary = "$($target.Name): Cold Wall avg=$($cw.avg)ms med=$($cw.median)ms max=$($cw.max)ms (App avg=$($ca.avg)ms) | Warm Wall avg=$($ww.avg)ms med=$($ww.median)ms max=$($ww.max)ms (App avg=$($wa.avg)ms) | Avg RSS=${rssAvg}MB | DB UUID=$uuid2 OK"
-              Write-Host $summary
-              $benchLines += $summary
+
+              $line1 = "$($target.Name) [$($target.ExpectedMode)]: FirstLaunch(Launcher-to-Ready)=${firstLaunchReady}ms | RepeatedColdFlag(2-5) avg=$($cr.avg)ms med=$($cr.median)ms max=$($cr.max)ms | RepeatedWarmFlag(6-10) avg=$($wr.avg)ms med=$($wr.median)ms max=$($wr.max)ms"
+              $line2 = "  InternalStartup(Startup-to-Ready) avg=$($is.avg)ms med=$($is.median)ms max=$($is.max)ms | ProcessShutdown avg=$($sh.avg)ms max=$($sh.max)ms | TotalSmokeTestExecution avg=$($te.avg)ms max=$($te.max)ms | AvgRSS=${rssAvg}MB | DB UUID=$uuid2 (Schema v2, WAL OK)"
+              Write-Host $line1
+              Write-Host $line2
+              $benchLines += $line1
+              $benchLines += $line2
             }
 
             if (Test-Path -LiteralPath $tempLeakDb) { throw "CRITICAL: Database leaked to TEMP: $tempLeakDb" }
@@ -382,8 +586,17 @@ jobs:
             Write-Host "Verified zero DB leakage into TEMP or Documents/MiniTax."
 
             $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-            [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path "release").Path "STARTUP_BENCHMARK.txt"), $benchLines, $utf8NoBom)
+            [System.IO.File]::WriteAllLines((Join-Path $releaseDir "STARTUP_BENCHMARK.txt"), $benchLines, $utf8NoBom)
           } finally {
+            foreach ($pair in @(
+              @{ Name = "FastPortable_Unpacked"; Dir = $fastDir },
+              @{ Name = "SinglePortable_EXE"; Dir = $singleDir }
+            )) {
+              $pl = Join-Path $pair.Dir "System\Logs\startup-performance.log"
+              if (Test-Path -LiteralPath $pl -PathType Leaf) {
+                Copy-Item -LiteralPath $pl -Destination (Join-Path $diagDir "$($pair.Name)_startup-performance.log") -Force -ErrorAction SilentlyContinue
+              }
+            }
             Remove-Item Env:PORTABLE_EXECUTABLE_DIR -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $stagingBase -Recurse -Force -ErrorAction SilentlyContinue
           }
@@ -403,10 +616,15 @@ jobs:
           )
           [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path "release").Path "SHA256SUMS.txt"), $sums, $utf8NoBom)
 
-          $benchSummary = if (Test-Path -LiteralPath "release/STARTUP_BENCHMARK.txt") {
-            (Get-Content -LiteralPath "release/STARTUP_BENCHMARK.txt" -Raw).Trim()
+          $rawBench = if (Test-Path -LiteralPath "release/STARTUP_BENCHMARK.txt") {
+            Get-Content -LiteralPath "release/STARTUP_BENCHMARK.txt" -Raw
           } else {
+            ""
+          }
+          $benchSummary = if ([string]::IsNullOrWhiteSpace($rawBench)) {
             "Benchmark log unavailable"
+          } else {
+            ([string]$rawBench).Trim()
           }
 
           $notes = @(
@@ -441,10 +659,12 @@ jobs:
           ) -join "`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "release").Path "RELEASE_NOTES_V1.1_TH.md"), $notes, $utf8NoBom)
 
-      - name: 16. Upload Windows Portable Build Artifacts
+      - name: 16. Upload Windows Portable Build Artifacts and CI Diagnostics
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: MiniTax_Lite_V1.1_Windows_x64_Artifacts
+          if-no-files-found: warn
           path: |
             dist-electron/MiniTax.exe
             release/MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip
@@ -452,6 +672,7 @@ jobs:
             release/SHA256SUMS.txt
             release/STARTUP_BENCHMARK.txt
             release/RELEASE_NOTES_V1.1_TH.md
+            release/ci-diagnostics/**
 
       - name: 17. Publish GitHub Release on authorized version tag
         if: startsWith(github.ref, 'refs/tags/v')
