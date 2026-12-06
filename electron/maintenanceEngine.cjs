@@ -243,11 +243,20 @@ function isSafeUpdateArchivePath(rawPath) {
       reason: `ไม่อนุญาตให้แก้ไขโฟลเดอร์ระบบ (${rawPath})`
     };
   }
+  const isUnpackedRuntimeRootFile =
+    segments.length === 1 &&
+    (/\.(dll|pak|bin|dat|json)$/i.test(normLower) ||
+      normLower === 'minitax.exe' ||
+      normLower === 'version' ||
+      normLower.startsWith('license'));
+
   const allowedTop =
     topLower === 'application' ||
     topLower === 'updater' ||
     topLower === 'resources' ||
-    normLower === 'minitax.exe' ||
+    topLower === 'locales' ||
+    topLower === 'swiftshader' ||
+    isUnpackedRuntimeRootFile ||
     normLower === 'system/minitaxupdater.exe' ||
     normLower === 'system/updater.cjs' ||
     normLower === 'system/maintenanceengine.cjs' ||
@@ -362,6 +371,37 @@ function migrateDatabaseIfNeeded(db, portableRootDir) {
   const currentVersion = Number(meta.schema_version || 1);
 
   if (currentVersion < 2) {
+    // Mandatory backup before any schema migration (Section 04)
+    if (portableRootDir) {
+      const dirs = ensurePortableLayout(portableRootDir);
+      if (fs.existsSync(dirs.dbFile)) {
+        const now = new Date();
+        const beYear = now.getFullYear() + 543;
+        const stamp = `${beYear}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+          now.getDate()
+        ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
+          now.getMinutes()
+        ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+        const preMigPath = path.join(dirs.backup, `MiniTax_Backup_PreMigration_${stamp}.db`);
+        try {
+          if (typeof db.backup === 'function') {
+            // Synchronous fallback copy ensures immediate pre-migration snapshot before ALTER TABLE
+            fs.copyFileSync(dirs.dbFile, preMigPath);
+          } else {
+            fs.copyFileSync(dirs.dbFile, preMigPath);
+          }
+          appendMaintenanceLog(
+            portableRootDir,
+            'INFO',
+            'PRE_MIGRATION_BACKUP',
+            `สำรองฐานข้อมูลก่อน Migration สำเร็จ: ${path.basename(preMigPath)}`
+          );
+        } catch (bkErr) {
+          throw new Error(`ไม่สามารถสร้างไฟล์สำรองก่อนอัปเกรดฐานข้อมูลได้: ${bkErr.message}`);
+        }
+      }
+    }
+
     // Safe migration v1 -> v2: add contract_number column without touching existing rows or wiping DB
     const columns = db.prepare('PRAGMA table_info(documents)').all();
     const hasContractCol = columns.some((c) => c.name === 'contract_number');
@@ -371,6 +411,8 @@ function migrateDatabaseIfNeeded(db, portableRootDir) {
         db.exec('ALTER TABLE documents ADD COLUMN contract_number TEXT;');
       }
       db.exec('CREATE INDEX IF NOT EXISTS idx_documents_contract_number ON documents(contract_number);');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_documents_issue_created ON documents(issue_date DESC, created_at DESC);');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_document_items_doc_line ON document_items(document_id, line_number ASC);');
       db.prepare(
         `UPDATE app_metadata SET schema_version = ?, application_version = ?, migration_metadata = ?`
       ).run(2, MINITAX_APP_VERSION, JSON.stringify({ lastMigration: 'v1_to_v2_contract_number', at: nowIso }));

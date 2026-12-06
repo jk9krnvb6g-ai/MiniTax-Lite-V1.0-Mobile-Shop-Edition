@@ -22,6 +22,8 @@
  * └── Tools/
  */
 
+const PROCESS_START_NS = process.hrtime.bigint();
+
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -29,6 +31,153 @@ const os = require('os');
 const https = require('https');
 const crypto = require('crypto');
 const maintenance = require('./maintenanceEngine.cjs');
+
+const STARTUP_MILESTONE_NAMES = [
+  'Process Launch',
+  'Electron Initialization',
+  'Configuration Loading',
+  'SQLite Connection',
+  'Schema Validation',
+  'Database Migration',
+  'Automatic Backup',
+  'BrowserWindow Creation',
+  'Renderer Loading',
+  'Dashboard Initialization',
+  'Application Ready'
+];
+
+function parseCliFlag(flagName) {
+  if (!Array.isArray(process.argv)) return null;
+  const eqPrefix = `--${flagName}=`;
+  for (let i = 0; i < process.argv.length; i++) {
+    const arg = String(process.argv[i] || '');
+    if (arg.startsWith(eqPrefix)) {
+      return arg.slice(eqPrefix.length).trim();
+    }
+    if (arg === `--${flagName}` && process.argv[i + 1]) {
+      return String(process.argv[i + 1]).trim();
+    }
+  }
+  return null;
+}
+
+function getDistributionMode() {
+  const portableEnv = process.env.PORTABLE_EXECUTABLE_DIR;
+  if (portableEnv && !isTempOrAsarPath(portableEnv)) {
+    return 'SINGLE_PORTABLE';
+  }
+  if (app && app.isPackaged) {
+    return 'UNPACKED_PORTABLE';
+  }
+  return 'DEV';
+}
+
+function createStartupProfiler(startNs = PROCESS_START_NS) {
+  const milestones = {};
+  let lastNs = startNs;
+  let flushed = false;
+  let cachedKind = null;
+
+  const toMs = (ns) => Number((Number(ns) / 1e6).toFixed(2));
+
+  const record = (name, overrideDurationMs = null) => {
+    const nowNs = process.hrtime.bigint();
+    const elapsedMs = toMs(nowNs - startNs);
+    const deltaMs = overrideDurationMs !== null ? Number(Number(overrideDurationMs).toFixed(2)) : toMs(nowNs - lastNs);
+    milestones[name] = {
+      elapsedMs,
+      durationMs: Math.max(0, deltaMs)
+    };
+    lastNs = nowNs;
+    return milestones[name];
+  };
+
+  milestones['Process Launch'] = { elapsedMs: 0, durationMs: 0 };
+
+  const detectStartupKind = (dirs) => {
+    if (cachedKind) return cachedKind;
+    const cliPerfMode = (parseCliFlag('perf-mode') || '').toLowerCase();
+    if (cliPerfMode === 'cold') {
+      cachedKind = 'COLD_START';
+      return cachedKind;
+    }
+    if (cliPerfMode === 'warm') {
+      cachedKind = 'WARM_START';
+      return cachedKind;
+    }
+    try {
+      const markerPath = path.join(dirs.logs, '.last_startup.json');
+      if (fs.existsSync(markerPath)) {
+        const raw = maintenance.stripUtf8Bom(fs.readFileSync(markerPath, 'utf8'));
+        const parsed = JSON.parse(raw);
+        const lastMs = Number(parsed?.timestampMs || 0);
+        if (lastMs > 0 && Date.now() - lastMs <= 5 * 60 * 1000) {
+          cachedKind = 'WARM_START';
+          return cachedKind;
+        }
+      }
+    } catch {
+      // fallback to COLD_START
+    }
+    cachedKind = 'COLD_START';
+    return cachedKind;
+  };
+
+  const getSummary = (dirs) => {
+    const nowNs = process.hrtime.bigint();
+    const totalMs = milestones['Application Ready']?.elapsedMs ?? toMs(nowNs - startNs);
+    const rssMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
+    return {
+      timestamp: new Date().toISOString(),
+      version: maintenance.MINITAX_APP_VERSION,
+      distributionMode: getDistributionMode(),
+      startupKind: dirs ? detectStartupKind(dirs) : 'COLD_START',
+      totalStartupMs: totalMs,
+      rssMb,
+      milestones: STARTUP_MILESTONE_NAMES.map((name) => ({
+        stage: name,
+        elapsedMs: milestones[name]?.elapsedMs ?? null,
+        durationMs: milestones[name]?.durationMs ?? null
+      }))
+    };
+  };
+
+  const flush = (dirs, extraContext = {}) => {
+    if (flushed || !dirs || !dirs.logs) return null;
+    flushed = true;
+    const summary = {
+      ...getSummary(dirs),
+      ...extraContext
+    };
+    try {
+      if (!fs.existsSync(dirs.logs)) {
+        fs.mkdirSync(dirs.logs, { recursive: true });
+      }
+      const logFile = path.join(dirs.logs, 'startup-performance.log');
+      const stageParts = summary.milestones
+        .map((m) => `${m.stage}=${m.elapsedMs ?? '-'}ms(+${m.durationMs ?? '-'}ms)`)
+        .join(' | ');
+      const line = `[${summary.timestamp}] [${summary.startupKind}] [${summary.distributionMode}] total=${summary.totalStartupMs}ms rss=${summary.rssMb}MB | ${stageParts}\n`;
+      fs.appendFileSync(logFile, line, 'utf8');
+
+      const markerPath = path.join(dirs.logs, '.last_startup.json');
+      fs.writeFileSync(
+        markerPath,
+        JSON.stringify({ timestampMs: Date.now(), distributionMode: summary.distributionMode }),
+        'utf8'
+      );
+    } catch {
+      // Non-fatal logging error
+    }
+    return summary;
+  };
+
+  return {
+    record,
+    getSummary,
+    flush
+  };
+}
 
 function createAuditLogId() {
   if (typeof crypto.randomUUID === 'function') {
@@ -209,6 +358,7 @@ function resolveSchemaSqlPath(dirs) {
 function initSqliteDatabase(dirs, options = {}) {
   dbInitError = null;
   let candidateDb = null;
+  const profiler = options.profiler || null;
   try {
     const Database = loadBetterSqlite3();
     candidateDb = new Database(dirs.dbFile);
@@ -216,22 +366,68 @@ function initSqliteDatabase(dirs, options = {}) {
     candidateDb.pragma('foreign_keys = ON');
     candidateDb.pragma('synchronous = NORMAL');
     candidateDb.pragma('busy_timeout = 5000');
+    candidateDb.pragma('temp_store = MEMORY');
+    candidateDb.pragma('cache_size = -16384');
+    if (profiler) profiler.record('SQLite Connection');
 
-    const schemaPath = resolveSchemaSqlPath(dirs);
-    if (!schemaPath) {
-      throw new Error('ไม่พบไฟล์โครงสร้างฐานข้อมูล (electron/schema.sql)');
+    const hasMetaTable = Boolean(
+      candidateDb
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='app_metadata' LIMIT 1")
+        .get()
+    );
+    const hasDocsTable = Boolean(
+      candidateDb
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='documents' LIMIT 1")
+        .get()
+    );
+    const existingMeta = hasMetaTable
+      ? candidateDb.prepare('SELECT schema_version FROM app_metadata LIMIT 1').get()
+      : null;
+    const isUpToDateFastSchema =
+      hasMetaTable &&
+      hasDocsTable &&
+      existingMeta &&
+      Number(existingMeta.schema_version || 0) >= maintenance.MINITAX_SCHEMA_VERSION;
+
+    if (isUpToDateFastSchema && !options.fullSchemaSync) {
+      // Ensure composite query indexes exist on upgraded/existing v2 databases without re-running full DDL
+      candidateDb.exec(
+        'CREATE INDEX IF NOT EXISTS idx_documents_issue_created ON documents(issue_date DESC, created_at DESC);' +
+          'CREATE INDEX IF NOT EXISTS idx_document_items_doc_line ON document_items(document_id, line_number ASC);'
+      );
+      currentSchemaVersion = Number(existingMeta.schema_version || maintenance.MINITAX_SCHEMA_VERSION);
+      if (profiler) profiler.record('Database Migration', 0);
+    } else if (hasMetaTable && hasDocsTable) {
+      // Existing DB needing upgrade (e.g. v1 -> v2): backup + ALTER TABLE BEFORE running schema.sql indexes
+      const migrationResult = maintenance.migrateDatabaseIfNeeded(candidateDb, dirs.root);
+      currentSchemaVersion = migrationResult.schemaVersion || maintenance.MINITAX_SCHEMA_VERSION;
+      const schemaPath = resolveSchemaSqlPath(dirs);
+      if (!schemaPath) {
+        throw new Error('ไม่พบไฟล์โครงสร้างฐานข้อมูล (electron/schema.sql)');
+      }
+      const schemaSql = fs.readFileSync(schemaPath, 'utf8');
+      candidateDb.exec(schemaSql);
+      if (profiler) profiler.record('Database Migration');
+    } else {
+      // Fresh DB: execute schema.sql first, then initialize app_metadata
+      const schemaPath = resolveSchemaSqlPath(dirs);
+      if (!schemaPath) {
+        throw new Error('ไม่พบไฟล์โครงสร้างฐานข้อมูล (electron/schema.sql)');
+      }
+      const schemaSql = fs.readFileSync(schemaPath, 'utf8');
+      candidateDb.exec(schemaSql);
+      const migrationResult = maintenance.migrateDatabaseIfNeeded(candidateDb, dirs.root);
+      currentSchemaVersion = migrationResult.schemaVersion || maintenance.MINITAX_SCHEMA_VERSION;
+      if (profiler) profiler.record('Database Migration');
     }
-    const schemaSql = fs.readFileSync(schemaPath, 'utf8');
-    candidateDb.exec(schemaSql);
 
-    const migrationResult = maintenance.migrateDatabaseIfNeeded(candidateDb, dirs.root);
-    currentSchemaVersion = migrationResult.schemaVersion || maintenance.MINITAX_SCHEMA_VERSION;
-
-    const checkRow = candidateDb.prepare('PRAGMA integrity_check').get();
+    const integrityPragma = options.fullIntegrityCheck ? 'PRAGMA integrity_check' : 'PRAGMA quick_check(1)';
+    const checkRow = candidateDb.prepare(integrityPragma).get();
     const checkVal = checkRow ? String(Object.values(checkRow)[0] || '').toLowerCase() : '';
     if (checkVal !== 'ok') {
-      throw new Error(`ตรวจพบความเสียหายของฐานข้อมูล (PRAGMA integrity_check: ${checkVal})`);
+      throw new Error(`ตรวจพบความเสียหายของฐานข้อมูล (${integrityPragma}: ${checkVal})`);
     }
+    if (profiler) profiler.record('Schema Validation');
 
     dbInstance = candidateDb;
     return dbInstance;
@@ -480,18 +676,7 @@ function saveCustomerToDb(db, customerInput) {
   };
 }
 
-function readDocumentsFromDb(db) {
-  const docRows = db
-    .prepare(`SELECT * FROM documents ORDER BY issue_date DESC, created_at DESC`)
-    .all();
-
-  if (docRows.length === 0) return [];
-
-  const itemRows = db
-    .prepare(`SELECT * FROM document_items ORDER BY document_id, line_number ASC`)
-    .all();
-  const deviceRows = db.prepare(`SELECT * FROM device_identifiers`).all();
-
+function mapDocumentRows(docRows, itemRows, deviceRows) {
   const devicesByItem = new Map();
   for (const d of deviceRows) {
     if (!devicesByItem.has(d.document_item_id)) {
@@ -611,6 +796,78 @@ function readDocumentsFromDb(db) {
     createdAt: r.created_at,
     updatedAt: r.updated_at
   }));
+}
+
+function readDocumentsFromDb(db, options = {}) {
+  const limit = Number(options.limit || 0);
+  const docRows =
+    limit > 0
+      ? db
+          .prepare(`SELECT * FROM documents ORDER BY issue_date DESC, created_at DESC LIMIT ?`)
+          .all(limit)
+      : db.prepare(`SELECT * FROM documents ORDER BY issue_date DESC, created_at DESC`).all();
+
+  if (docRows.length === 0) return [];
+
+  if (limit > 0) {
+    const itemRows = db
+      .prepare(
+        `SELECT di.* FROM document_items di
+         INNER JOIN (
+           SELECT id FROM documents ORDER BY issue_date DESC, created_at DESC LIMIT ?
+         ) rd ON rd.id = di.document_id
+         ORDER BY di.document_id, di.line_number ASC`
+      )
+      .all(limit);
+    const deviceRows = db
+      .prepare(
+        `SELECT dev.* FROM device_identifiers dev
+         INNER JOIN document_items di ON di.id = dev.document_item_id
+         INNER JOIN (
+           SELECT id FROM documents ORDER BY issue_date DESC, created_at DESC LIMIT ?
+         ) rd ON rd.id = di.document_id`
+      )
+      .all(limit);
+    return mapDocumentRows(docRows, itemRows, deviceRows);
+  }
+
+  const itemRows = db
+    .prepare(`SELECT * FROM document_items ORDER BY document_id, line_number ASC`)
+    .all();
+  const deviceRows = db.prepare(`SELECT * FROM device_identifiers`).all();
+  return mapDocumentRows(docRows, itemRows, deviceRows);
+}
+
+function loadStartupSnapshotFromDb(db, dirs, limit = 150) {
+  if (!db) {
+    return {
+      settings: createDefaultSettings(dirs),
+      customers: [],
+      documents: [],
+      purchaseVatRecords: [],
+      auditLogs: [],
+      backupHistory: [],
+      totalDocumentCount: 0,
+      isPartialSnapshot: false,
+      dbError: dbInitError || 'ไม่สามารถเชื่อมต่อฐานข้อมูล SQLite ได้'
+    };
+  }
+  const settings = readSettingsFromDb(db, dirs);
+  const documents = readDocumentsFromDb(db, { limit });
+  const totalDocumentCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM documents').get()?.cnt || 0);
+  const totalCustomerCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM customers').get()?.cnt || 0);
+  const backupHistory = listBackupHistoryFromDisk(dirs, totalDocumentCount, totalCustomerCount);
+  return {
+    settings,
+    customers: [],
+    documents,
+    purchaseVatRecords: [],
+    auditLogs: [],
+    backupHistory,
+    totalDocumentCount,
+    isPartialSnapshot: totalDocumentCount > documents.length,
+    dbError: null
+  };
 }
 
 function insertDocumentItemsAndDevices(db, docId, items) {
@@ -1665,9 +1922,99 @@ function createMainWindow(options = {}) {
   return mainWindow;
 }
 
+let backgroundMaintenancePromise = null;
+let startupBackupCompletedThisSession = false;
+
+async function createSqliteBackupFile(db, dirs, prefix = 'MiniTax_Backup') {
+  const now = new Date();
+  const beYear = now.getFullYear() + 543;
+  const stamp = `${beYear}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
+    now.getMinutes()
+  ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+  const backupDbPath = path.join(dirs.backup, `${prefix}_${stamp}.db`);
+
+  if (db && typeof db.backup === 'function') {
+    await db.backup(backupDbPath);
+  } else if (fs.existsSync(dirs.dbFile)) {
+    fs.copyFileSync(dirs.dbFile, backupDbPath);
+  } else {
+    throw new Error('ไม่พบฐานข้อมูล SQLite สำหรับสำรองข้อมูล');
+  }
+
+  applyBackupRetentionPolicy(dirs.backup);
+  maintenance.appendMaintenanceLog(
+    dirs.root,
+    'INFO',
+    'BACKUP',
+    `สร้างไฟล์สำรอง ${path.basename(backupDbPath)} สำเร็จ`
+  );
+  return backupDbPath;
+}
+
+function runBackgroundStartupMaintenance(db, dirs, profiler = null) {
+  if (!db || !dirs) {
+    return Promise.resolve({ ran: false, skipped: true, reason: 'no_db' });
+  }
+  if (startupBackupCompletedThisSession) {
+    return Promise.resolve({ ran: false, skipped: true, reason: 'already_completed' });
+  }
+  if (backgroundMaintenancePromise) {
+    return backgroundMaintenancePromise;
+  }
+
+  backgroundMaintenancePromise = (async () => {
+    const startNs = process.hrtime.bigint();
+    try {
+      const settings = readSettingsFromDb(db, dirs);
+      const issuedCount = Number(
+        db.prepare(`SELECT COUNT(*) AS cnt FROM documents WHERE status != 'DRAFT'`).get()?.cnt || 0
+      );
+      if (!settings.autoBackupEnabled || issuedCount === 0) {
+        startupBackupCompletedThisSession = true;
+        return { ran: false, skipped: true, reason: 'auto_backup_not_required' };
+      }
+
+      const existing = listBackupHistoryFromDisk(dirs, issuedCount, 0);
+      const latestSuccess = existing.find((b) => b.status === 'SUCCESS');
+      const needsCatchUp =
+        !latestSuccess ||
+        Date.now() - new Date(latestSuccess.createdAt).getTime() > 24 * 60 * 60 * 1000;
+
+      if (!needsCatchUp) {
+        startupBackupCompletedThisSession = true;
+        return { ran: false, skipped: true, reason: 'recent_backup_exists' };
+      }
+
+      const backupFilePath = await createSqliteBackupFile(db, dirs, 'MiniTax_Backup_Auto');
+      startupBackupCompletedThisSession = true;
+      const durationMs = Number((Number(process.hrtime.bigint() - startNs) / 1e6).toFixed(2));
+      if (profiler) {
+        profiler.record('Automatic Backup', durationMs);
+      }
+      return { ran: true, skipped: false, backupFilePath, durationMs };
+    } finally {
+      backgroundMaintenancePromise = null;
+    }
+  })();
+
+  return backgroundMaintenancePromise;
+}
+
 async function runHeadlessSmokeTest() {
+  const profiler = createStartupProfiler(PROCESS_START_NS);
+  profiler.record('Electron Initialization');
+
   const dirs = ensurePortableDirectories();
-  const db = initSqliteDatabase(dirs, { silentDialog: true });
+  const parsedConfig = maintenance.readPortableConfig(dirs.root);
+  profiler.record('Configuration Loading');
+
+  const db = initSqliteDatabase(dirs, {
+    silentDialog: true,
+    fullIntegrityCheck: true,
+    profiler
+  });
   if (!db) {
     console.error(`[SMOKE_TEST_FAIL] SQLite init failed: ${dbInitError}`);
     app.exit(1);
@@ -1675,18 +2022,11 @@ async function runHeadlessSmokeTest() {
   }
 
   try {
-    const check = db.prepare('PRAGMA integrity_check').get();
-    const checkVal = check ? String(Object.values(check)[0] || '').toLowerCase() : '';
-    if (checkVal !== 'ok') {
-      throw new Error(`PRAGMA integrity_check failed: ${checkVal}`);
-    }
-
     const journalMode = String(db.pragma('journal_mode', { simple: true }) || '').toLowerCase();
     if (journalMode !== 'wal') {
       throw new Error(`Expected SQLite WAL mode, got: ${journalMode}`);
     }
 
-    const parsedConfig = maintenance.readPortableConfig(dirs.root);
     if (!parsedConfig || !parsedConfig.version) {
       throw new Error('Failed to read portable config.json without BOM corruption');
     }
@@ -1712,11 +2052,16 @@ async function runHeadlessSmokeTest() {
       }
     }
 
+    profiler.record('Automatic Backup', 0);
+
     const smokeWin = createMainWindow({ show: false });
+    profiler.record('BrowserWindow Creation');
+
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Timed out loading dist/index.html')), 15000);
       smokeWin.webContents.once('did-finish-load', () => {
         clearTimeout(timer);
+        profiler.record('Renderer Loading');
         resolve();
       });
       smokeWin.webContents.once('did-fail-load', (_e, code, desc) => {
@@ -1731,13 +2076,17 @@ async function runHeadlessSmokeTest() {
     if (!uiReady) {
       throw new Error('Renderer root element failed to initialize');
     }
+    profiler.record('Dashboard Initialization');
+    profiler.record('Application Ready');
+
+    const perfSummary = profiler.flush(dirs, { smokeTest: true });
 
     if (!smokeWin.isDestroyed()) {
       smokeWin.destroy();
     }
 
     console.log(
-      `[SMOKE_TEST_PASS] version=${maintenance.MINITAX_APP_VERSION} schema=v${currentSchemaVersion} journal=${journalMode} config=${parsedConfig.version} root="${dirs.root}" db="${dirs.dbFile}" integrity=ok`
+      `[SMOKE_TEST_PASS] version=${maintenance.MINITAX_APP_VERSION} schema=v${currentSchemaVersion} journal=${journalMode} config=${parsedConfig.version} mode=${perfSummary?.distributionMode || getDistributionMode()} startupKind=${perfSummary?.startupKind || 'COLD_START'} startupMs=${perfSummary?.totalStartupMs ?? 0} rssMb=${perfSummary?.rssMb ?? 0} root="${dirs.root}" db="${dirs.dbFile}" integrity=ok`
     );
     db.close();
     dbInstance = null;
@@ -1777,13 +2126,25 @@ if (app && !isUpdaterMode) {
       return;
     }
 
+    const startupProfiler = createStartupProfiler(PROCESS_START_NS);
+    startupProfiler.record('Electron Initialization');
+
     const dirs = ensurePortableDirectories();
-    const db = initSqliteDatabase(dirs, { silentDialog: false });
+    maintenance.readPortableConfig(dirs.root);
+    startupProfiler.record('Configuration Loading');
+
+    const db = initSqliteDatabase(dirs, {
+      silentDialog: false,
+      fullIntegrityCheck: false,
+      profiler: startupProfiler
+    });
+    startupProfiler.record('Automatic Backup', 0);
 
     ipcMain.handle('minitax:get-runtime-info', () => ({
       isElectron: true,
       version: (app.getVersion && app.getVersion()) || maintenance.MINITAX_APP_VERSION,
       schemaVersion: currentSchemaVersion,
+      distributionMode: getDistributionMode(),
       signingKeyConfigured: maintenance.isProductionSigningConfigured(),
       dbConnected: Boolean(db),
       dbError: dbInitError,
@@ -1798,8 +2159,26 @@ if (app && !isUpdaterMode) {
       return result.filePaths[0];
     });
 
+    ipcMain.handle('minitax:load-startup-snapshot', () => {
+      return loadStartupSnapshotFromDb(db, dirs, 150);
+    });
+
     ipcMain.handle('minitax:load-initial-state', () => {
       return loadInitialStateFromDb(db, dirs);
+    });
+
+    ipcMain.handle('minitax:report-dashboard-ready', () => {
+      startupProfiler.record('Dashboard Initialization');
+      startupProfiler.record('Application Ready');
+      return startupProfiler.flush(dirs) || startupProfiler.getSummary(dirs);
+    });
+
+    ipcMain.handle('minitax:get-startup-performance', () => {
+      return startupProfiler.getSummary(dirs);
+    });
+
+    ipcMain.handle('minitax:run-background-maintenance', async () => {
+      return await runBackgroundStartupMaintenance(db, dirs, startupProfiler);
     });
 
     ipcMain.handle('minitax:save-settings', (_event, partial) => {
@@ -1949,26 +2328,8 @@ if (app && !isUpdaterMode) {
     });
 
     ipcMain.handle('minitax:run-backup-now', async () => {
-      const now = new Date();
-      const beYear = now.getFullYear() + 543;
-      const stamp = `${beYear}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-        now.getDate()
-      ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
-        now.getMinutes()
-      ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
-      const backupDbPath = path.join(dirs.backup, `MiniTax_Backup_${stamp}.db`);
-
-      if (db && typeof db.backup === 'function') {
-        await db.backup(backupDbPath);
-      } else if (fs.existsSync(dirs.dbFile)) {
-        fs.copyFileSync(dirs.dbFile, backupDbPath);
-      } else {
-        throw new Error('ไม่พบฐานข้อมูล SQLite สำหรับสำรองข้อมูล');
-      }
-
-      applyBackupRetentionPolicy(dirs.backup);
-      maintenance.appendMaintenanceLog(dirs.root, 'INFO', 'BACKUP', `สร้างไฟล์สำรอง ${path.basename(backupDbPath)} สำเร็จ`);
-      return { ok: true, backupFilePath: backupDbPath };
+      const backupFilePath = await createSqliteBackupFile(db, dirs, 'MiniTax_Backup');
+      return { ok: true, backupFilePath };
     });
 
     ipcMain.handle('minitax:verify-update-package', (_event, { filePath, signatureBase64 }) => {
@@ -2003,6 +2364,10 @@ if (app && !isUpdaterMode) {
     });
 
     mainWindowRef = createMainWindow();
+    startupProfiler.record('BrowserWindow Creation');
+    mainWindowRef.webContents.once('did-finish-load', () => {
+      startupProfiler.record('Renderer Loading');
+    });
   });
 
   app.on('window-all-closed', () => {
@@ -2021,11 +2386,16 @@ if (app && !isUpdaterMode) {
 }
 
 module.exports = {
+  STARTUP_MILESTONE_NAMES,
+  getDistributionMode,
+  createStartupProfiler,
   isTempOrAsarPath,
   resolvePortableRoot,
   ensurePortableDirectories,
   initSqliteDatabase,
+  loadStartupSnapshotFromDb,
   loadInitialStateFromDb,
+  runBackgroundStartupMaintenance,
   readSettingsFromDb,
   saveSettingsToDb,
   readCustomersFromDb,

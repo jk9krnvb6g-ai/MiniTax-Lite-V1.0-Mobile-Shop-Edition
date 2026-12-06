@@ -34,6 +34,28 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    build: {
+      chunkSizeWarningLimit: 950,
+      rolldownOptions: {
+        output: {
+          manualChunks: (id: string) => {
+            if (id.includes('node_modules/exceljs')) {
+              return 'vendor-exceljs';
+            }
+            if (id.includes('node_modules/jszip')) {
+              return 'vendor-jszip';
+            }
+            if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
+              return 'vendor-react';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'vendor-icons';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

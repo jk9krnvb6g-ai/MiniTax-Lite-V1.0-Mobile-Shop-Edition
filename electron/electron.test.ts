@@ -19,6 +19,8 @@ test('1. Package configuration, lockfile sync, and offline Vite base path', () =
   assert.equal(pkg.scripts['electron:dev'], 'electron .');
   assert.ok(pkg.scripts['electron:rebuild']?.includes('electron-builder'));
   assert.ok(pkg.scripts['dist:win']?.includes('electron-builder --win portable --x64'));
+  assert.ok(pkg.scripts['dist:win:fast']?.includes('electron-builder --win dir --x64'));
+  assert.ok(pkg.scripts['dist:win:all']?.includes('electron-builder --win dir portable --x64'));
   assert.ok(pkg.dependencies['better-sqlite3']);
   assert.ok(pkg.devDependencies['electron']);
   assert.ok(pkg.devDependencies['electron-builder']);
@@ -29,6 +31,11 @@ test('1. Package configuration, lockfile sync, and offline Vite base path', () =
   assert.ok(pkg.devDependencies['vite']);
   assert.equal(pkg.dependencies['@google/genai'], undefined);
   assert.equal(pkg.dependencies['express'], undefined);
+  assert.equal(pkg.build?.executableName, 'MiniTax');
+  assert.equal(pkg.build?.win?.executableName, 'MiniTax');
+  assert.ok(Array.isArray(pkg.build?.win?.target));
+  assert.ok(pkg.build.win.target.some((t: { target: string }) => t.target === 'dir'));
+  assert.ok(pkg.build.win.target.some((t: { target: string }) => t.target === 'portable'));
   assert.ok(pkg.build?.asarUnpack?.includes('**/*.node'));
   assert.ok(pkg.build?.asarUnpack?.includes('**/node_modules/better-sqlite3/**'));
   assert.equal(pkg.build?.win?.artifactName, 'MiniTax.exe');
@@ -76,9 +83,13 @@ test('2. PowerShell UTF-8 BOM, no external Node dependency, MiniTax.exe guard, a
   }
 });
 
-test('3. Maintenance engine protected user data and path traversal enforcement', () => {
+test('3. Maintenance engine protected user data, unpacked runtime whitelist, and path traversal enforcement', () => {
   assert.equal(maintenance.isSafeUpdateArchivePath('MiniTax.exe').safe, true);
   assert.equal(maintenance.isSafeUpdateArchivePath('resources/app.asar').safe, true);
+  assert.equal(maintenance.isSafeUpdateArchivePath('locales/th.pak').safe, true);
+  assert.equal(maintenance.isSafeUpdateArchivePath('swiftshader/libEGL.dll').safe, true);
+  assert.equal(maintenance.isSafeUpdateArchivePath('ffmpeg.dll').safe, true);
+  assert.equal(maintenance.isSafeUpdateArchivePath('icudtl.dat').safe, true);
   assert.equal(maintenance.isSafeUpdateArchivePath('System/updater.cjs').safe, true);
   assert.equal(maintenance.isSafeUpdateArchivePath('System/maintenanceEngine.cjs').safe, true);
   assert.equal(maintenance.isSafeUpdateArchivePath('System/schema.sql').safe, true);
@@ -87,6 +98,8 @@ test('3. Maintenance engine protected user data and path traversal enforcement',
   assert.equal(maintenance.isSafeUpdateArchivePath('config.json').safe, false);
   assert.equal(maintenance.isSafeUpdateArchivePath('Documents/2569/12/TR.pdf').safe, false);
   assert.equal(maintenance.isSafeUpdateArchivePath('Tools/Install_MiniTax.bat').safe, false);
+  assert.equal(maintenance.isSafeUpdateArchivePath('System/Logs/startup-performance.log').safe, false);
+  assert.equal(maintenance.isSafeUpdateArchivePath('System/Recovery/v1.0/MiniTax.exe').safe, false);
   assert.equal(maintenance.isSafeUpdateArchivePath('../MiniTax.exe').safe, false);
   assert.equal(maintenance.isSafeUpdateArchivePath('C:\\Windows\\System32\\cmd.exe').safe, false);
 
@@ -309,11 +322,141 @@ test('6. Windows CI workflow uses pwsh for UTF-8 blocks, pure ASCII for PS 5.1 b
   assert.equal(wf.includes('$env:RUNNER_TEMP'), true); // Only checked in leak assertion, NOT as Extract target
   assert.equal(wf.includes('Expand-Archive -Path "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -DestinationPath $env:RUNNER_TEMP'), false);
   assert.ok(wf.includes('WaitForExit(60000)'), 'CI must wait for smoke test EXE completion with timeout');
+  assert.ok(wf.includes('MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip'), 'CI must build Fast Portable ZIP');
+  assert.ok(wf.includes('startup-performance.log'), 'CI must verify startup-performance.log output');
+  assert.ok(wf.includes('-le 5'), 'CI must benchmark 5 cold and 5 warm launches');
   assert.equal(/[—–“”‘’]/.test(wf), false, 'Workflow YAML must not contain Unicode dashes or smart quotes in PS syntax');
 
-  // Verify PowerShell 5.1 blocks (Steps 6 and 13) contain strictly pure ASCII characters
+  // Verify PowerShell maintenance script BOM, Unpacked Portable detection, and pure UTF-8 encoding writer
   const ps1Text = fs.readFileSync(path.join(ROOT_DIR, 'Tools', 'MiniTaxMaintenance.ps1'));
   assert.equal(ps1Text[0] === 0xef && ps1Text[1] === 0xbb && ps1Text[2] === 0xbf, true);
-  assert.ok(ps1Text.toString('utf8').includes('New-Object System.Text.UTF8Encoding($false)'));
+  const psStr = ps1Text.toString('utf8');
+  assert.ok(psStr.includes('New-Object System.Text.UTF8Encoding($false)'));
+  assert.ok(psStr.includes('Get-MiniTaxDistributionInfo'));
+  assert.ok(psStr.includes('Fast Portable (Unpacked)'));
+});
+
+test('7. Startup profiler logs all 11 milestones cleanly into System/Logs/startup-performance.log', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'minitax-perf-log-test-'));
+  try {
+    const dirs = maintenance.ensurePortableLayout(tempRoot);
+    const profiler = mainBackend.createStartupProfiler(process.hrtime.bigint());
+    for (const stage of mainBackend.STARTUP_MILESTONE_NAMES) {
+      if (stage !== 'Process Launch') {
+        profiler.record(stage);
+      }
+    }
+    const summary = profiler.flush(dirs);
+    assert.ok(summary, 'Profiler summary must be returned');
+    assert.equal(summary.milestones.length, 11, 'Expected exact 11 startup milestones');
+    assert.ok(summary.rssMb > 0, 'RSS memory telemetry must be positive');
+
+    const logFile = path.join(dirs.logs, 'startup-performance.log');
+    assert.ok(fs.existsSync(logFile), 'startup-performance.log must be created');
+    const logContent = fs.readFileSync(logFile, 'utf8');
+    for (const stage of mainBackend.STARTUP_MILESTONE_NAMES) {
+      assert.ok(logContent.includes(`${stage}=`), `Missing milestone "${stage}" in startup-performance.log`);
+    }
+    assert.ok(logContent.includes('rss='), 'Missing RSS memory measurement in log line');
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('8. Pre-migration mandatory backup, composite indexes, bounded startup snapshot, and single-flight background maintenance', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'minitax-fast-sqlite-test-'));
+  let db: any = null;
+  try {
+    const dirs = maintenance.ensurePortableLayout(tempRoot);
+    const BetterSqlite3 = require('better-sqlite3');
+    // Seed a Schema v1 DB lacking contract_number column to test pre-migration backup + safe upgrade
+    const v1Db = new BetterSqlite3(dirs.dbFile);
+    v1Db.exec(`
+      CREATE TABLE app_metadata (database_uuid TEXT PRIMARY KEY, schema_version INTEGER NOT NULL, application_version TEXT NOT NULL, creation_date TEXT NOT NULL, migration_metadata TEXT);
+      CREATE TABLE schema_migrations (migration_id TEXT PRIMARY KEY, source_schema_version INTEGER NOT NULL, target_schema_version INTEGER NOT NULL, executed_at TEXT NOT NULL, migration_result TEXT NOT NULL);
+      CREATE TABLE settings (id INTEGER PRIMARY KEY, shop_json TEXT NOT NULL, vat_json TEXT NOT NULL, numbering_json TEXT NOT NULL, printing_json TEXT NOT NULL, preferences_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE customers (id TEXT PRIMARY KEY, customer_type TEXT NOT NULL, name TEXT NOT NULL, company_name TEXT, tax_id TEXT, address TEXT, branch_type TEXT NOT NULL, branch_code TEXT NOT NULL, phone TEXT, email TEXT, notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE sales_transactions (id TEXT PRIMARY KEY, sales_date TEXT NOT NULL, primary_document_id TEXT, sale_total_satang INTEGER NOT NULL, paid_total_satang INTEGER NOT NULL, sale_status TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE TABLE documents (id TEXT PRIMARY KEY, idempotency_key TEXT, document_type TEXT NOT NULL, document_number TEXT NOT NULL UNIQUE, status TEXT NOT NULL, transaction_id TEXT NOT NULL, counts_as_primary_sale INTEGER NOT NULL, recognizes_output_vat INTEGER NOT NULL, issue_date TEXT NOT NULL, sales_date TEXT NOT NULL, tax_date TEXT NOT NULL, tax_period TEXT NOT NULL, pricing_mode TEXT NOT NULL, vat_rate REAL NOT NULL, seller_snapshot_json TEXT NOT NULL, buyer_snapshot_json TEXT NOT NULL, subtotal_satang INTEGER NOT NULL, item_discount_total_satang INTEGER NOT NULL, document_discount_satang INTEGER NOT NULL, total_discount_satang INTEGER NOT NULL, standard_tax_base_satang INTEGER NOT NULL, zero_rated_base_satang INTEGER NOT NULL, exempt_base_satang INTEGER NOT NULL, taxable_amount_satang INTEGER NOT NULL, total_before_vat_satang INTEGER NOT NULL, vat_amount_satang INTEGER NOT NULL, grand_total_satang INTEGER NOT NULL, thai_amount_in_words TEXT NOT NULL, payment_method TEXT NOT NULL, paid_amount_satang INTEGER NOT NULL, outstanding_satang INTEGER NOT NULL, reference_document_id TEXT, reference_document_number TEXT, reference_document_date TEXT, adjustment_reason TEXT, original_amount_satang INTEGER, corrected_amount_satang INTEGER, difference_amount_satang INTEGER, cancelled_at TEXT, cancellation_reason TEXT, replaced_by_document_id TEXT, replaced_by_document_number TEXT, notes TEXT, template_version TEXT NOT NULL, archived_pdf_path TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE document_items (id TEXT PRIMARY KEY, document_id TEXT NOT NULL, line_number INTEGER NOT NULL, product_code TEXT, category TEXT NOT NULL, description TEXT NOT NULL, unit TEXT, quantity REAL NOT NULL, unit_price_satang INTEGER NOT NULL, discount_satang INTEGER NOT NULL, tax_treatment TEXT NOT NULL, vat_rate REAL NOT NULL, tax_base_satang INTEGER NOT NULL, vat_amount_satang INTEGER NOT NULL, line_grand_total_satang INTEGER NOT NULL);
+      CREATE TABLE device_identifiers (id TEXT PRIMARY KEY, document_item_id TEXT NOT NULL, imei_1 TEXT, imei_2 TEXT, serial_number TEXT, brand TEXT, model TEXT, storage_capacity TEXT, ram TEXT, color TEXT, condition TEXT, warranty_period TEXT, warranty_expire_date TEXT, notes TEXT);
+      CREATE TABLE purchase_vat (id TEXT PRIMARY KEY, invoice_date TEXT NOT NULL, receive_date TEXT NOT NULL, tax_period TEXT NOT NULL, invoice_number TEXT NOT NULL, supplier_name TEXT NOT NULL, supplier_tax_id TEXT NOT NULL, branch_type TEXT NOT NULL, branch_code TEXT NOT NULL, taxable_amount_satang INTEGER NOT NULL, vat_amount_satang INTEGER NOT NULL, total_amount_satang INTEGER NOT NULL, deductibility_status TEXT NOT NULL, deductible_vat_satang INTEGER NOT NULL, non_deductible_vat_satang INTEGER NOT NULL, adjustment_reference TEXT, notes TEXT, created_at TEXT NOT NULL);
+      CREATE TABLE sequences (id TEXT PRIMARY KEY, document_type TEXT NOT NULL, period_key TEXT NOT NULL, prefix TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', current_sequence INTEGER NOT NULL, updated_at TEXT NOT NULL, UNIQUE(document_type, period_key, scope));
+      CREATE TABLE audit_logs (id TEXT PRIMARY KEY, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, timestamp TEXT NOT NULL, operator_info TEXT, details TEXT NOT NULL);
+      INSERT INTO app_metadata VALUES ('legacy-v1-uuid', 1, '1.0.0', '2026-01-01T00:00:00Z', '{}');
+    `);
+    v1Db.close();
+
+    // Open with initSqliteDatabase -> must create PreMigration backup and upgrade to v2
+    db = mainBackend.initSqliteDatabase(dirs, { silentDialog: true });
+    assert.ok(db, 'Upgraded v2 DB handle must initialize cleanly');
+
+    const backupFiles = fs.readdirSync(dirs.backup);
+    assert.ok(
+      backupFiles.some((f) => f.startsWith('MiniTax_Backup_PreMigration_') && f.endsWith('.db')),
+      'Mandatory PreMigration backup file must exist before ALTER TABLE'
+    );
+
+    const metaAfter = db.prepare('SELECT database_uuid, schema_version FROM app_metadata LIMIT 1').get();
+    assert.equal(metaAfter.database_uuid, 'legacy-v1-uuid', 'Existing DB UUID must be preserved');
+    assert.equal(Number(metaAfter.schema_version), 2, 'Schema must upgrade to v2');
+
+    const indexes = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='index'")
+      .all()
+      .map((r: { name: string }) => r.name);
+    assert.ok(indexes.includes('idx_documents_issue_created'), 'Composite document index must exist');
+    assert.ok(indexes.includes('idx_document_items_doc_line'), 'Composite item index must exist');
+
+    // Insert 12 documents and verify bounded snapshot vs full hydration
+    for (let i = 1; i <= 12; i++) {
+      mainBackend.issueDocumentTransactional(db, {
+        idempotencyKey: `snap-idem-${i}`,
+        documentType: 'TR',
+        issueDate: `2026-12-${String(i).padStart(2, '0')}`,
+        salesDate: `2026-12-${String(i).padStart(2, '0')}`,
+        taxDate: `2026-12-${String(i).padStart(2, '0')}`,
+        taxPeriod: '2026-12',
+        pricingMode: 'INCLUSIVE',
+        vatRate: 7,
+        sellerSnapshot: { shopName: 'ร้านทดสอบ' },
+        buyerSnapshot: { name: `ลูกค้า ${i}` },
+        items: [{ id: `it-${i}`, category: 'โทรศัพท์มือถือ', description: `Model ${i}`, quantity: 1, unitPriceSatang: 100000, lineGrandTotalSatang: 100000 }],
+        grandTotalSatang: 100000,
+        paidAmountSatang: 100000
+      });
+    }
+
+    const snap = mainBackend.loadStartupSnapshotFromDb(db, dirs, 5);
+    assert.equal(snap.documents.length, 5, 'Startup snapshot should bound loaded documents');
+    assert.equal(snap.totalDocumentCount, 12, 'Startup snapshot must report full count');
+    assert.equal(snap.isPartialSnapshot, true);
+
+    const full = mainBackend.loadInitialStateFromDb(db, dirs);
+    assert.equal(full.documents.length, 12, 'Full state must hydrate all 12 documents');
+
+    // Clear pre-migration backup so background catch-up backup is needed, then test single-flight deduplication
+    for (const f of fs.readdirSync(dirs.backup)) {
+      fs.unlinkSync(path.join(dirs.backup, f));
+    }
+
+    const [m1, m2] = await Promise.all([
+      mainBackend.runBackgroundStartupMaintenance(db, dirs),
+      mainBackend.runBackgroundStartupMaintenance(db, dirs)
+    ]);
+    assert.equal(m1.ran, true);
+    assert.equal(m2.ran, true);
+    assert.equal(m1.backupFilePath, m2.backupFilePath, 'Concurrent background backups must deduplicate');
+
+    const m3 = await mainBackend.runBackgroundStartupMaintenance(db, dirs);
+    assert.equal(m3.skipped, true, 'Subsequent call in same session must skip redundant backup');
+  } finally {
+    try {
+      if (db && typeof db.close === 'function') db.close();
+    } catch {
+      // ignore
+    }
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
 

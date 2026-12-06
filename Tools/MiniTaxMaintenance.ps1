@@ -90,6 +90,31 @@ function Test-ValidPortableExe {
     }
 }
 
+function Get-MiniTaxDistributionInfo {
+    $resourcesDir = Join-Path $RootPath "resources"
+    $asarPath = Join-Path $resourcesDir "app.asar"
+    $hasResources = Test-Path -LiteralPath $resourcesDir -PathType Container
+    $hasAsar = Test-Path -LiteralPath $asarPath -PathType Leaf
+    if ($hasResources -or $hasAsar) {
+        return @{
+            Mode = "UNPACKED_PORTABLE"
+            IsUnpacked = $true
+            ResourcesDir = $resourcesDir
+            AppAsarPath = $asarPath
+            HasAppAsar = $hasAsar
+            LabelTh = "Fast Portable (Unpacked)"
+        }
+    }
+    return @{
+        Mode = "SINGLE_PORTABLE"
+        IsUnpacked = $false
+        ResourcesDir = $resourcesDir
+        AppAsarPath = $asarPath
+        HasAppAsar = $false
+        LabelTh = "Single Portable (EXE)"
+    }
+}
+
 $Utf8NoBomEncoding = New-Object System.Text.UTF8Encoding($false)
 
 function Test-DirectoryWritable {
@@ -342,14 +367,21 @@ try {
             }
 
             $exeMb = [math]::Round((Get-Item -LiteralPath $ExeFile).Length / 1MB, 1)
-            Write-Host "[ผ่าน] ตรวจสอบ MiniTax.exe (${exeMb} MB) และไฟล์ระบบ V1.1 ครบถ้วน" -ForegroundColor Green
+            $distInfo = Get-MiniTaxDistributionInfo
+            if ($distInfo.IsUnpacked -and -not $distInfo.HasAppAsar) {
+                $missingAsar = "ไม่พบไฟล์ resources\app.asar สำหรับรุ่น Fast Portable (Unpacked)"
+                Write-Host "[ผิดพลาด] $missingAsar" -ForegroundColor Red
+                Write-Log -Level "ERROR" -Message $missingAsar
+                exit 1
+            }
+            Write-Host "[ผ่าน] ตรวจสอบ MiniTax.exe (${exeMb} MB) [โหมด: $($distInfo.LabelTh)] และไฟล์ระบบ V1.1 ครบถ้วน" -ForegroundColor Green
             Write-Host "[สำเร็จ] เตรียมโฟลเดอร์ Data, Documents, Attachments, Backup, Reports, Assets, System, Tools เรียบร้อย" -ForegroundColor Green
             if (Test-Path -LiteralPath $DbFile) {
                 Write-Host "[ปกป้องข้อมูล] พบฐานข้อมูลเดิม Data\minitax.db — ระบบรักษาข้อมูลเดิมไว้ครบถ้วน" -ForegroundColor Green
             } else {
                 Write-Host "[พร้อมใช้งาน] ระบบจะสร้างฐานข้อมูล minitax.db อัตโนมัติเมื่อเปิด MiniTax.exe ครั้งแรก" -ForegroundColor Yellow
             }
-            Write-Log -Level "INFO" -Message "ติดตั้ง/เตรียมโครงสร้างโฟลเดอร์ MiniTax V1.1 สำเร็จโดยไม่ทับข้อมูลเดิม"
+            Write-Log -Level "INFO" -Message "ติดตั้ง/เตรียมโครงสร้างโฟลเดอร์ MiniTax V1.1 ($($distInfo.LabelTh)) สำเร็จโดยไม่ทับข้อมูลเดิม"
             exit 0
         }
 
@@ -357,10 +389,19 @@ try {
             Write-ThaiBanner -Title "ตรวจสอบสุขภาพและความพร้อมระบบ MiniTax V1.1"
             $criticalCount = 0
             $warnCount = 0
+            $distInfo = Get-MiniTaxDistributionInfo
 
             if (Test-ValidPortableExe -ExePath $ExeFile) {
                 $exeMb = [math]::Round((Get-Item -LiteralPath $ExeFile).Length / 1MB, 1)
-                Write-Host "  [ปกติ] พบไฟล์โปรแกรมหลัก MiniTax.exe (${exeMb} MB)" -ForegroundColor Green
+                Write-Host "  [ปกติ] พบไฟล์โปรแกรมหลัก MiniTax.exe (${exeMb} MB) [โหมด: $($distInfo.LabelTh)]" -ForegroundColor Green
+                if ($distInfo.IsUnpacked) {
+                    if ($distInfo.HasAppAsar) {
+                        Write-Host "  [ปกติ] พบชุดรันไทม์ Fast Portable (resources\app.asar) พร้อมเปิดใช้งานเร็ว" -ForegroundColor Green
+                    } else {
+                        Write-Host "  [ผิดปกติ] โฟลเดอร์ resources\ ขาดไฟล์ app.asar กรุณาแตกไฟล์ Fast Portable ZIP ใหม่" -ForegroundColor Red
+                        $criticalCount++
+                    }
+                }
             } else {
                 Write-Host "  [ผิดปกติ] ไม่พบ MiniTax.exe กรุณาดาวน์โหลด Windows Portable Release ไม่ใช่ Source Code ZIP" -ForegroundColor Red
                 $criticalCount++
@@ -537,17 +578,18 @@ try {
 
             Acquire-Lock
             try {
+                $distInfo = Get-MiniTaxDistributionInfo
                 if (Test-Path -LiteralPath $UpdaterExe) {
                     Stop-MiniTaxSafely
                     $null = New-PortableBackupZip -TriggerTag "PRE_UPDATE"
-                    & $UpdaterExe --mode update --root $RootPath --package $PackagePath
+                    & $UpdaterExe --mode update --root $RootPath --package $PackagePath --dist-mode $distInfo.Mode
                     $code = $LASTEXITCODE
                     Release-Lock
                     exit $code
                 } elseif ((Test-ValidPortableExe -ExePath $ExeFile) -and (Test-Path -LiteralPath $UpdaterCjs)) {
                     Stop-MiniTaxSafely
                     $null = New-PortableBackupZip -TriggerTag "PRE_UPDATE"
-                    & $ExeFile --updater-mode --mode update --root $RootPath --package $PackagePath
+                    & $ExeFile --updater-mode --mode update --root $RootPath --package $PackagePath --dist-mode $distInfo.Mode
                     $code = $LASTEXITCODE
                     Release-Lock
                     exit $code
@@ -568,15 +610,16 @@ try {
             Write-ThaiBanner -Title "ย้อนกลับเวอร์ชันโปรแกรม MiniTax (ไม่ทับฐานข้อมูล)"
             Acquire-Lock
             try {
+                $distInfo = Get-MiniTaxDistributionInfo
                 if (Test-Path -LiteralPath $UpdaterExe) {
                     Stop-MiniTaxSafely
-                    & $UpdaterExe --mode rollback --root $RootPath
+                    & $UpdaterExe --mode rollback --root $RootPath --dist-mode $distInfo.Mode
                     $code = $LASTEXITCODE
                     Release-Lock
                     exit $code
                 } elseif ((Test-ValidPortableExe -ExePath $ExeFile) -and (Test-Path -LiteralPath $UpdaterCjs)) {
                     Stop-MiniTaxSafely
-                    & $ExeFile --updater-mode --mode rollback --root $RootPath
+                    & $ExeFile --updater-mode --mode rollback --root $RootPath --dist-mode $distInfo.Mode
                     $code = $LASTEXITCODE
                     Release-Lock
                     exit $code

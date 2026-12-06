@@ -18,6 +18,8 @@ export interface ElectronInitialStatePayload {
   purchaseVatRecords: PurchaseVatRecord[];
   auditLogs: AuditLogRecord[];
   backupHistory?: BackupHistoryItem[];
+  totalDocumentCount?: number;
+  isPartialSnapshot?: boolean;
   dbError?: string | null;
 }
 
@@ -26,12 +28,22 @@ export interface MinitaxElectronBridge {
     isElectron: boolean;
     version: string;
     schemaVersion?: number;
+    distributionMode?: string;
     signingKeyConfigured?: boolean;
     dbConnected?: boolean;
     dbError?: string | null;
     paths: Record<string, string>;
   }>;
+  loadStartupSnapshot?: () => Promise<ElectronInitialStatePayload | null>;
   loadInitialState?: () => Promise<ElectronInitialStatePayload | null>;
+  reportDashboardReady?: () => Promise<{ totalStartupMs?: number; rssMb?: number } | null>;
+  getStartupPerformance?: () => Promise<{ totalStartupMs?: number; rssMb?: number } | null>;
+  runBackgroundMaintenance?: () => Promise<{
+    ran: boolean;
+    skipped: boolean;
+    reason?: string;
+    backupFilePath?: string;
+  }>;
   saveSettings?: (settings: Partial<ShopSettings>) => Promise<ShopSettings>;
   saveCustomer?: (
     cust: Omit<Customer, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
@@ -112,9 +124,29 @@ export function createElectronRepository() {
       return await bridge.getRuntimeInfo();
     },
 
+    async loadStartupSnapshot(): Promise<ElectronInitialStatePayload | null> {
+      if (bridge?.loadStartupSnapshot) {
+        return await bridge.loadStartupSnapshot();
+      }
+      if (!bridge?.loadInitialState) return null;
+      return await bridge.loadInitialState();
+    },
+
     async loadInitialState(): Promise<ElectronInitialStatePayload | null> {
       if (!bridge?.loadInitialState) return null;
       return await bridge.loadInitialState();
+    },
+
+    async reportDashboardReady() {
+      if (!bridge?.reportDashboardReady) return null;
+      return await bridge.reportDashboardReady();
+    },
+
+    async runBackgroundMaintenance() {
+      if (!bridge?.runBackgroundMaintenance) {
+        return { ran: false, skipped: true, reason: 'unavailable' };
+      }
+      return await bridge.runBackgroundMaintenance();
     },
 
     async saveSettings(settings: Partial<ShopSettings>) {

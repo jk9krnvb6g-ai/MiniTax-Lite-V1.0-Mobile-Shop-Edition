@@ -12,6 +12,8 @@
     "electron:dev": "electron .",
     "electron:rebuild": "electron-builder install-app-deps",
     "dist:win": "npm run build && electron-builder --win portable --x64",
+    "dist:win:fast": "npm run build && electron-builder --win dir --x64",
+    "dist:win:all": "npm run build && electron-builder --win dir portable --x64",
     "clean": "node -e \"const fs=require('fs'); ['dist','dist-electron','release','server.js'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}));\"",
     "lint": "tsc --noEmit"
   },
@@ -47,6 +49,7 @@
   "build": {
     "appId": "com.minitax.lite.mobileshop",
     "productName": "MiniTax Lite",
+    "executableName": "MiniTax",
     "asar": true,
     "asarUnpack": [
       "**/node_modules/better-sqlite3/**",
@@ -83,7 +86,14 @@
       }
     ],
     "win": {
+      "executableName": "MiniTax",
       "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        },
         {
           "target": "portable",
           "arch": [

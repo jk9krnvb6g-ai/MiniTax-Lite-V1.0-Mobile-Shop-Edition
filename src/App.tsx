@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Home,
   FilePlus2,
@@ -28,24 +28,44 @@ import {
 } from './repositories/electronRepository';
 import { evaluateSystemHealth, MINITAX_APP_VERSION, MINITAX_SCHEMA_VERSION } from './utils/maintenance';
 import { DashboardView } from './components/DashboardView';
-import { DocumentIssuanceView, RelatedDocumentMode } from './components/DocumentIssuanceView';
-import { DocumentHistoryView } from './components/DocumentHistoryView';
-import { ReportsAndTaxView } from './components/ReportsAndTaxView';
-import { SettingsView } from './components/SettingsView';
-import { A4DocumentPreviewModal } from './components/A4DocumentPreviewModal';
-import { FirstTimeSetupWizard } from './components/FirstTimeSetupWizard';
+import type { RelatedDocumentMode } from './components/DocumentIssuanceView';
 import {
   ToastItem,
   ToastNotificationContainer,
   ToastVariant
 } from './components/ToastNotification';
 import { UnsavedExitConfirmationDialog } from './components/ConfirmationDialog';
-import { downloadSystemBackupZip } from './utils/exportEngine';
-import {
-  buildBulkPrintableDocumentHtml,
-  buildPrintableDocumentHtml
-} from './utils/printDocumentHtml';
 import { DEFAULT_PRINT_LAYOUT } from './utils/printLayout';
+
+const DocumentIssuanceView = React.lazy(() =>
+  import('./components/DocumentIssuanceView').then((m) => ({ default: m.DocumentIssuanceView }))
+);
+const DocumentHistoryView = React.lazy(() =>
+  import('./components/DocumentHistoryView').then((m) => ({ default: m.DocumentHistoryView }))
+);
+const ReportsAndTaxView = React.lazy(() =>
+  import('./components/ReportsAndTaxView').then((m) => ({ default: m.ReportsAndTaxView }))
+);
+const SettingsView = React.lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const A4DocumentPreviewModal = React.lazy(() =>
+  import('./components/A4DocumentPreviewModal').then((m) => ({ default: m.A4DocumentPreviewModal }))
+);
+const FirstTimeSetupWizard = React.lazy(() =>
+  import('./components/FirstTimeSetupWizard').then((m) => ({ default: m.FirstTimeSetupWizard }))
+);
+
+function LazyViewFallback() {
+  return (
+    <div className="flex items-center justify-center py-16 text-sm text-slate-500">
+      <div className="flex items-center gap-2.5 px-4 py-2.5 bg-white border border-slate-200 rounded-xl shadow-xs">
+        <span className="w-4 h-4 rounded-full border-2 border-blue-600 border-t-transparent animate-spin" />
+        <span>กำลังโหลดหน้าจอ...</span>
+      </div>
+    </div>
+  );
+}
 
 export type MainMenuTab =
   | 'HOME'
@@ -208,7 +228,10 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [activeTab, isIssueFormDirty]);
 
-  const reloadElectronState = useCallback(async () => {
+  const dashboardReadyReportedRef = useRef(false);
+  const startupHealthLoadedRef = useRef(false);
+
+  const reloadElectronState = useCallback(async (options?: { includeHealth?: boolean }) => {
     const electronRepo = createElectronRepository();
     const state = await electronRepo.loadInitialState();
     if (!state) {
@@ -228,15 +251,20 @@ export function App() {
     setAuditLogs(state.auditLogs);
     setBackupHistory(state.backupHistory || []);
 
-    try {
-      const [health, candidates] = await Promise.all([
-        electronRepo.getHealthReport(),
-        electronRepo.getRollbackCandidates()
-      ]);
-      if (health) setHealthReport(health);
-      if (candidates) setRollbackCandidates(candidates);
-    } catch {
-      // ignore optional health refresh failure
+    if (options?.includeHealth) {
+      try {
+        const [health, candidates] = await Promise.all([
+          electronRepo.getHealthReport(),
+          electronRepo.getRollbackCandidates()
+        ]);
+        if (health) {
+          setHealthReport(health);
+          startupHealthLoadedRef.current = true;
+        }
+        if (candidates) setRollbackCandidates(candidates);
+      } catch {
+        // ignore optional health refresh failure
+      }
     }
     setIsElectronLoading(false);
     return state;
@@ -244,7 +272,7 @@ export function App() {
 
   const refreshState = () => {
     if (electronMode) {
-      void reloadElectronState();
+      void reloadElectronState({ includeHealth: activeTab === 'SETTINGS' });
       return;
     }
     setSettings(repository.getSettings());
@@ -258,26 +286,74 @@ export function App() {
     setHealthReport(repository.getHealthReport());
   };
 
-  // Load real SQLite state (Electron) or trigger catch-up backup (Browser Preview)
+  // Fast 2-Phase Startup: critical snapshot first -> render Dashboard -> async full hydration + background backup
   useEffect(() => {
     if (electronMode) {
-      void (async () => {
-        const state = await reloadElectronState();
-        if (!state || state.dbError) return;
-        const issuedDocs = state.documents.filter((d) => d.status !== 'DRAFT');
-        if (!state.settings.autoBackupEnabled || issuedDocs.length === 0) return;
+      let cancelled = false;
+      const electronRepo = createElectronRepository();
 
-        const history = state.backupHistory || [];
-        const lastSuccess = history.find((b) => b.status === 'SUCCESS');
-        const needsCatchUp =
-          !lastSuccess ||
-          Date.now() - new Date(lastSuccess.createdAt).getTime() > 24 * 60 * 60 * 1000;
-        if (needsCatchUp) {
-          await createElectronRepository().runBackupNow();
-          await reloadElectronState();
+      void (async () => {
+        const snapshot = await electronRepo.loadStartupSnapshot();
+        if (cancelled) return;
+
+        if (!snapshot) {
+          setDesktopDbError('ไม่สามารถเชื่อมต่อกระบวนการหลักของฐานข้อมูล SQLite ได้');
+          setIsElectronLoading(false);
+          return;
         }
+        if (snapshot.dbError) {
+          setDesktopDbError(snapshot.dbError);
+        } else {
+          setDesktopDbError(null);
+        }
+
+        setSettings(snapshot.settings);
+        setDocuments(snapshot.documents);
+        setBackupHistory(snapshot.backupHistory || []);
+        setIsElectronLoading(false);
+
+        if (!dashboardReadyReportedRef.current) {
+          dashboardReadyReportedRef.current = true;
+          requestAnimationFrame(() => {
+            setTimeout(() => {
+              void electronRepo.reportDashboardReady();
+            }, 0);
+          });
+        }
+
+        if (snapshot.dbError) return;
+
+        // Non-blocking background hydration + single-flight catch-up backup after dashboard is interactive
+        setTimeout(() => {
+          if (cancelled) return;
+          void (async () => {
+            const fullState = await reloadElectronState({ includeHealth: false });
+            if (cancelled || !fullState || fullState.dbError) return;
+
+            try {
+              const candidates = await electronRepo.getRollbackCandidates();
+              if (!cancelled && candidates) {
+                setRollbackCandidates(candidates);
+              }
+            } catch {
+              // ignore optional rollback candidate refresh
+            }
+
+            try {
+              const maintenanceRes = await electronRepo.runBackgroundMaintenance();
+              if (!cancelled && maintenanceRes?.ran) {
+                await reloadElectronState({ includeHealth: false });
+              }
+            } catch {
+              // ignore background maintenance error
+            }
+          })();
+        }, 0);
       })();
-      return;
+
+      return () => {
+        cancelled = true;
+      };
     }
 
     const currentSettings = repository.getSettings();
@@ -291,8 +367,10 @@ export function App() {
       Date.now() - new Date(lastSuccess.createdAt).getTime() > 24 * 60 * 60 * 1000;
 
     if (needsCatchUp) {
-      repository.createBackup('CATCH_UP');
-      refreshState();
+      setTimeout(() => {
+        repository.createBackup('CATCH_UP');
+        refreshState();
+      }, 0);
     }
   }, [electronMode, reloadElectronState]);
 
@@ -456,6 +534,7 @@ export function App() {
 
     // Desktop Electron real print path via hidden BrowserWindow + webContents.print callback
     if (bridge?.printDocument) {
+      const { buildPrintableDocumentHtml } = await import('./utils/printDocumentHtml');
       const htmlContent = buildPrintableDocumentHtml({
         document: doc,
         settings,
@@ -512,6 +591,7 @@ export function App() {
 
     const bridge = getElectronBridge();
     if (bridge?.printDocument) {
+      const { buildBulkPrintableDocumentHtml } = await import('./utils/printDocumentHtml');
       const htmlContent = buildBulkPrintableDocumentHtml({
         documents: selectedDocs,
         settings,
@@ -640,13 +720,15 @@ export function App() {
     const fullJsonState = repository.exportFullJsonState();
     refreshState();
 
-    void downloadSystemBackupZip({
-      fileName: backupItem.fileName,
-      manifest: backupItem.manifest,
-      fullJsonState,
-      settings: repository.getSettings(),
-      documents: repository.getDocuments()
-    });
+    void import('./utils/exportEngine').then(({ downloadSystemBackupZip }) =>
+      downloadSystemBackupZip({
+        fileName: backupItem.fileName,
+        manifest: backupItem.manifest,
+        fullJsonState,
+        settings: repository.getSettings(),
+        documents: repository.getDocuments()
+      })
+    );
   };
 
   const handleRestoreBackupJson = async (jsonContent: string) => {
@@ -713,6 +795,9 @@ export function App() {
     if (targetTab !== 'ISSUE_BILL') {
       setRelationContext(null);
     }
+    if (targetTab === 'SETTINGS' && electronMode && !startupHealthLoadedRef.current) {
+      void handleRefreshHealth();
+    }
     setActiveTab(targetTab);
   };
 
@@ -738,10 +823,12 @@ export function App() {
     >
       {/* First-Time 3-Step Setup Wizard */}
       {!isElectronLoading && !desktopDbError && !settings.firstTimeSetupCompleted && (
-        <FirstTimeSetupWizard
-          initialSettings={settings}
-          onComplete={handleCompleteFirstTimeSetup}
-        />
+        <Suspense fallback={null}>
+          <FirstTimeSetupWizard
+            initialSettings={settings}
+            onComplete={handleCompleteFirstTimeSetup}
+          />
+        </Suspense>
       )}
 
       {/* Shared Toast Notifications */}
@@ -848,104 +935,114 @@ export function App() {
           )}
 
           {activeTab === 'ISSUE_BILL' && (
-            <DocumentIssuanceView
-              settings={settings}
-              customers={customers}
-              existingDocuments={documents}
-              initialRelationContext={relationContext}
-              onClearRelationContext={() => setRelationContext(null)}
-              onSaveCustomer={handleSaveCustomer}
-              onSaveDraft={handleSaveDraft}
-              onIssueDocument={handleIssueDocument}
-              onVerifyDocumentSaved={handleVerifyDocumentSaved}
-              onPrintDocument={handlePrintIssuedDocument}
-              onPreviewDocument={(doc) => setPreviewState({ documents: [doc] })}
-              onDirtyChange={setIsIssueFormDirty}
-              onShowToast={showToast}
-              onUpdateToast={updateToast}
-              onDismissToast={dismissToast}
-            />
+            <Suspense fallback={<LazyViewFallback />}>
+              <DocumentIssuanceView
+                settings={settings}
+                customers={customers}
+                existingDocuments={documents}
+                initialRelationContext={relationContext}
+                onClearRelationContext={() => setRelationContext(null)}
+                onSaveCustomer={handleSaveCustomer}
+                onSaveDraft={handleSaveDraft}
+                onIssueDocument={handleIssueDocument}
+                onVerifyDocumentSaved={handleVerifyDocumentSaved}
+                onPrintDocument={handlePrintIssuedDocument}
+                onPreviewDocument={(doc) => setPreviewState({ documents: [doc] })}
+                onDirtyChange={setIsIssueFormDirty}
+                onShowToast={showToast}
+                onUpdateToast={updateToast}
+                onDismissToast={dismissToast}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'HISTORY' && (
-            <DocumentHistoryView
-              documents={documents}
-              settings={settings}
-              onViewDocument={(doc) => setPreviewState({ documents: [doc] })}
-              onBulkPrintDocuments={handleBulkPrintDocuments}
-              onCreateRelatedDocument={handleCreateRelatedDocument}
-              onCancelDocument={handleCancelDocument}
-              onNotifyToast={showToast}
-            />
+            <Suspense fallback={<LazyViewFallback />}>
+              <DocumentHistoryView
+                documents={documents}
+                settings={settings}
+                onViewDocument={(doc) => setPreviewState({ documents: [doc] })}
+                onBulkPrintDocuments={handleBulkPrintDocuments}
+                onCreateRelatedDocument={handleCreateRelatedDocument}
+                onCancelDocument={handleCancelDocument}
+                onNotifyToast={showToast}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'REPORTS' && (
-            <ReportsAndTaxView
-              documents={documents}
-              purchaseVatRecords={purchaseVatRecords}
-              settings={settings}
-              onAddPurchaseVat={handleAddPurchaseVat}
-              onViewDocument={(doc) => setPreviewState({ documents: [doc] })}
-            />
+            <Suspense fallback={<LazyViewFallback />}>
+              <ReportsAndTaxView
+                documents={documents}
+                purchaseVatRecords={purchaseVatRecords}
+                settings={settings}
+                onAddPurchaseVat={handleAddPurchaseVat}
+                onViewDocument={(doc) => setPreviewState({ documents: [doc] })}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'SETTINGS' && (
-            <SettingsView
-              settings={settings}
-              documents={documents}
-              customers={customers}
-              purchaseVatRecords={purchaseVatRecords}
-              auditLogs={auditLogs}
-              backupHistory={backupHistory}
-              updateHistory={updateHistory}
-              rollbackCandidates={rollbackCandidates}
-              healthReport={healthReport}
-              onSaveSettings={handleSaveSettings}
-              onBackupNow={handleBackupNow}
-              onRestoreBackupJson={handleRestoreBackupJson}
-              onRecordUpdateAttempt={handleRecordUpdateAttempt}
-              onRunIntegrityCheck={async () => {
-                if (electronMode) {
-                  const res = await createElectronRepository().runIntegrityCheck();
-                  await reloadElectronState();
-                  return res;
-                }
-                return repository.runIntegrityCheck();
-              }}
-              onReconcileSequences={async () => {
-                if (electronMode) {
-                  await createElectronRepository().reconcileSequences();
-                  await reloadElectronState();
-                  return;
-                }
-                repository.reconcileSequences();
-              }}
-              onRefreshHealth={handleRefreshHealth}
-              onRestartApp={handleRestartApp}
-              onClearAllData={async () => {
-                if (electronMode) {
-                  await createElectronRepository().clearAllData();
-                  await reloadElectronState();
-                  return;
-                }
-                repository.clearAllData();
-                refreshState();
-              }}
-            />
+            <Suspense fallback={<LazyViewFallback />}>
+              <SettingsView
+                settings={settings}
+                documents={documents}
+                customers={customers}
+                purchaseVatRecords={purchaseVatRecords}
+                auditLogs={auditLogs}
+                backupHistory={backupHistory}
+                updateHistory={updateHistory}
+                rollbackCandidates={rollbackCandidates}
+                healthReport={healthReport}
+                onSaveSettings={handleSaveSettings}
+                onBackupNow={handleBackupNow}
+                onRestoreBackupJson={handleRestoreBackupJson}
+                onRecordUpdateAttempt={handleRecordUpdateAttempt}
+                onRunIntegrityCheck={async () => {
+                  if (electronMode) {
+                    const res = await createElectronRepository().runIntegrityCheck();
+                    await reloadElectronState({ includeHealth: true });
+                    return res;
+                  }
+                  return repository.runIntegrityCheck();
+                }}
+                onReconcileSequences={async () => {
+                  if (electronMode) {
+                    await createElectronRepository().reconcileSequences();
+                    await reloadElectronState({ includeHealth: true });
+                    return;
+                  }
+                  repository.reconcileSequences();
+                }}
+                onRefreshHealth={handleRefreshHealth}
+                onRestartApp={handleRestartApp}
+                onClearAllData={async () => {
+                  if (electronMode) {
+                    await createElectronRepository().clearAllData();
+                    await reloadElectronState({ includeHealth: true });
+                    return;
+                  }
+                  repository.clearAllData();
+                  refreshState();
+                }}
+              />
+            </Suspense>
           )}
         </main>
       </div>
 
       {/* Print / PDF Preview Modal (Single or Bulk Documents) */}
       {previewState && (
-        <A4DocumentPreviewModal
-          documents={previewState.documents}
-          settings={settings}
-          initialLayout={previewState.initialLayout}
-          initialCopyMode={previewState.initialCopyMode}
-          onClose={() => setPreviewState(null)}
-          onNotifyToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <A4DocumentPreviewModal
+            documents={previewState.documents}
+            settings={settings}
+            initialLayout={previewState.initialLayout}
+            initialCopyMode={previewState.initialCopyMode}
+            onClose={() => setPreviewState(null)}
+            onNotifyToast={showToast}
+          />
+        </Suspense>
       )}
     </div>
   );

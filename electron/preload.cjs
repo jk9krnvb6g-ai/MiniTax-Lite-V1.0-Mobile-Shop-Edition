@@ -8,7 +8,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('minitaxElectronAPI', {
   getRuntimeInfo: () => ipcRenderer.invoke('minitax:get-runtime-info'),
   selectFolder: () => ipcRenderer.invoke('minitax:select-folder'),
+  loadStartupSnapshot: () => ipcRenderer.invoke('minitax:load-startup-snapshot'),
   loadInitialState: () => ipcRenderer.invoke('minitax:load-initial-state'),
+  reportDashboardReady: () => ipcRenderer.invoke('minitax:report-dashboard-ready'),
+  getStartupPerformance: () => ipcRenderer.invoke('minitax:get-startup-performance'),
+  runBackgroundMaintenance: () => ipcRenderer.invoke('minitax:run-background-maintenance'),
   saveSettings: (settings) => ipcRenderer.invoke('minitax:save-settings', settings),
   saveCustomer: (customer) => ipcRenderer.invoke('minitax:save-customer', customer),
   saveDraftDocument: (doc) => ipcRenderer.invoke('minitax:save-draft-document', doc),

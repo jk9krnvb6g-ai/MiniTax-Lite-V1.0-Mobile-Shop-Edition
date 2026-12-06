@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import {
   BackupHistoryItem,
   FinancialDocument,
@@ -148,24 +148,34 @@ export function isSafeUpdateArchivePath(rawPath: string): { safe: boolean; reaso
       reason: `แพ็กเกจพยายามเขียนทับโฟลเดอร์ข้อมูลร้านค้าที่ได้รับการปกป้อง (${rawPath})`,
     };
   }
-  if (normalized.toLowerCase().startsWith('system/recovery/') || normalized.toLowerCase().startsWith('system/logs/')) {
+  const normLower = normalized.toLowerCase();
+  if (normLower.startsWith('system/recovery/') || normLower.startsWith('system/logs/')) {
     return {
       safe: false,
       reason: `ไม่อนุญาตให้แก้ไขโฟลเดอร์ระบบ (${rawPath})`,
     };
   }
+  const isUnpackedRuntimeRootFile =
+    segments.length === 1 &&
+    (/\.(dll|pak|bin|dat|json)$/i.test(normLower) ||
+      normLower === 'minitax.exe' ||
+      normLower === 'version' ||
+      normLower.startsWith('license'));
+
   const allowedTop =
     topLower === 'application' ||
     topLower === 'updater' ||
     topLower === 'resources' ||
-    normalized.toLowerCase() === 'minitax.exe' ||
-    normalized.toLowerCase() === 'system/minitaxupdater.exe' ||
-    normalized.toLowerCase() === 'system/updater.cjs' ||
-    normalized.toLowerCase() === 'system/maintenanceengine.cjs' ||
-    normalized.toLowerCase() === 'system/schema.sql' ||
-    normalized.toLowerCase() === 'update-manifest.json' ||
-    normalized.toLowerCase() === 'manifest.sig' ||
-    normalized.toLowerCase() === 'release-notes-th.txt';
+    topLower === 'locales' ||
+    topLower === 'swiftshader' ||
+    isUnpackedRuntimeRootFile ||
+    normLower === 'system/minitaxupdater.exe' ||
+    normLower === 'system/updater.cjs' ||
+    normLower === 'system/maintenanceengine.cjs' ||
+    normLower === 'system/schema.sql' ||
+    normLower === 'update-manifest.json' ||
+    normLower === 'manifest.sig' ||
+    normLower === 'release-notes-th.txt';
 
   if (!allowedTop) {
     return {
@@ -212,7 +222,8 @@ export async function verifyUpdateZipArchive(params: {
 
   let zip: JSZip;
   try {
-    zip = await JSZip.loadAsync(rawBytes);
+    const { default: JSZipCtor } = await import('jszip');
+    zip = await JSZipCtor.loadAsync(rawBytes);
   } catch {
     return {
       valid: false,

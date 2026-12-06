@@ -222,6 +222,8 @@ CREATE INDEX IF NOT EXISTS idx_documents_type ON documents(document_type);
 CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status);
 CREATE INDEX IF NOT EXISTS idx_documents_transaction_id ON documents(transaction_id);
 CREATE INDEX IF NOT EXISTS idx_documents_contract_number ON documents(contract_number);
+CREATE INDEX IF NOT EXISTS idx_documents_issue_created ON documents(issue_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_document_items_doc_line ON document_items(document_id, line_number ASC);
 CREATE INDEX IF NOT EXISTS idx_customers_tax_id ON customers(tax_id);
 CREATE INDEX IF NOT EXISTS idx_device_imei1 ON device_identifiers(imei_1);
 CREATE INDEX IF NOT EXISTS idx_device_imei2 ON device_identifiers(imei_2);
