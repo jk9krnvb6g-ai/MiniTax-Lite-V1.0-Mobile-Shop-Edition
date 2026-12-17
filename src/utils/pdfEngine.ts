@@ -3,6 +3,7 @@ import { formatBuddhistDate, formatSatang } from './finance';
 import {
   DEFAULT_PRINT_LAYOUT,
   DocumentPageSlice,
+  formatDeviceDetailLines,
   PlannedSheet,
   planSheetsForDocuments,
   PRINT_LAYOUT_SPECS,
@@ -127,20 +128,23 @@ function renderPanelPdfCommands(params: {
 
   let curY = topYPt - mmToPt(padMm.top) - 14;
 
-  // Header: 14pt Shop Name (left) + 16pt Document Title (right/next row if narrow)
+  // Header: 14pt Shop Name (left, wrapped cleanly) + 16pt Document Title (right/next row if narrow)
   const shopAscii =
     (doc.sellerSnapshot.legalName || doc.sellerSnapshot.shopName || 'MINITAX SHOP')
       .replace(/[^\x20-\x7E]/g, '')
       .trim() || 'MINITAX LITE SHOP';
-  drawText(leftX, curY, 'F2', 14, shopAscii);
-  drawText(
-    compactWidth ? leftX : leftX + usableW * 0.52,
-    compactWidth ? curY - 18 : curY,
-    'F2',
-    16,
-    `${docMeta.subtitle} (${copyLabel})`
-  );
-  curY -= compactWidth ? 32 : 16;
+  const maxHeaderNameChars = compactWidth ? 26 : 30;
+  const shopTitleLines: string[] = [];
+  for (let i = 0; i < shopAscii.length; i += maxHeaderNameChars) {
+    shopTitleLines.push(shopAscii.slice(i, i + maxHeaderNameChars));
+  }
+  const titleX = compactWidth ? leftX : leftX + usableW * 0.52;
+  const titleY = compactWidth ? curY - shopTitleLines.length * 16 : curY;
+  shopTitleLines.forEach((line, i) => {
+    drawText(leftX, curY - i * 16, 'F2', 14, line);
+  });
+  drawText(titleX, titleY, 'F2', 16, `${docMeta.subtitle} (${copyLabel})`);
+  curY -= compactWidth ? shopTitleLines.length * 16 + 18 : Math.max(18, shopTitleLines.length * 16);
 
   // Seller Info (11pt)
   drawText(
@@ -152,7 +156,7 @@ function renderPanelPdfCommands(params: {
       doc.sellerSnapshot.branchType === 'HEAD_OFFICE'
         ? 'Head Office 00000'
         : `Branch ${doc.sellerSnapshot.branchCode}`
-    })`
+    })${doc.sellerSnapshot.phone ? ` | Tel: ${doc.sellerSnapshot.phone}` : ''}`
   );
   curY -= 14;
   drawRule(curY, 1.0);
@@ -206,13 +210,17 @@ function renderPanelPdfCommands(params: {
     drawText(leftX, curY, 'F1', 11, lineStr);
     curY -= 14;
 
-    const imeiList = (it.devices || [])
-      .map((d) => [d.brand, d.model, d.imei1, d.serialNumber].filter(Boolean).join(' '))
-      .filter(Boolean)
-      .join(', ');
-    if (imeiList && curY - 12 >= bottomLimitY + footerReservePt) {
-      drawText(leftX + 18, curY, 'F1', 10, `IMEI/SN: ${imeiList.replace(/[^\x20-\x7E]/g, '')}`);
-      curY -= 13;
+    if (it.devices && it.devices.length > 0) {
+      for (const dev of it.devices) {
+        const lines = formatDeviceDetailLines(dev);
+        for (const devLine of lines) {
+          const asciiLine = devLine.replace(/[^\x20-\x7E]/g, '').trim();
+          if (asciiLine && curY - 12 >= bottomLimitY + footerReservePt) {
+            drawText(leftX + 18, curY, 'F1', 10, asciiLine);
+            curY -= 12;
+          }
+        }
+      }
     }
   });
 

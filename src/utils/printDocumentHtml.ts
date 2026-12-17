@@ -3,6 +3,7 @@ import { formatBuddhistDate, formatSatang } from './finance';
 import {
   DEFAULT_PRINT_LAYOUT,
   DocumentPageSlice,
+  formatDeviceDetailLines,
   getPrintPageCssRule,
   PlannedSheet,
   planSheetsForDocuments,
@@ -41,7 +42,7 @@ function renderPanelHtml(params: {
 
   const pad = spec.printablePaddingMm;
   const minH = isHalf ? '148.2mm' : '296mm';
-  const panelStyle = `padding:${pad.top}mm ${pad.right}mm ${pad.bottom}mm ${pad.left}mm;min-height:${minH};height:100%;display:flex;flex-direction:column;box-sizing:border-box;width:100%;overflow:visible;`;
+  const panelStyle = `padding:${pad.top}mm ${pad.right}mm ${pad.bottom}mm ${pad.left}mm;min-height:${minH};height:auto;flex:1 0 auto;display:flex;flex-direction:column;box-sizing:border-box;width:100%;overflow:visible;`;
 
   const bannerHtml =
     doc.status === 'CANCELLED'
@@ -83,6 +84,14 @@ function renderPanelHtml(params: {
     buyerTaxPhoneParts.push(`<span>โทร: ${escapeHtml(doc.buyerSnapshot.phone)}</span>`);
   }
 
+  const branchTagHtml = `<span class="tax-part">เลขผู้เสียภาษี: <span class="mono">${escapeHtml(
+    doc.sellerSnapshot.taxId || '-'
+  )}</span> (${escapeHtml(branchLabel)})</span>${
+    doc.sellerSnapshot.phone
+      ? `<span class="phone-part">โทร: ${escapeHtml(doc.sellerSnapshot.phone)}</span>`
+      : ''
+  }`;
+
   const headerHtml =
     slice.pageIndex === 0
       ? `<div class="doc-header">
@@ -100,16 +109,18 @@ function renderPanelHtml(params: {
                 ${
                   doc.sellerSnapshot.legalName &&
                   doc.sellerSnapshot.shopName !== doc.sellerSnapshot.legalName
-                    ? `<span class="muted">(ร้าน: ${escapeHtml(doc.sellerSnapshot.shopName)})</span>`
+                    ? `<div class="muted seller-shop-sub">(ร้าน: ${escapeHtml(
+                        doc.sellerSnapshot.shopName
+                      )})</div>`
                     : ''
                 }
               </div>
-              <p>${escapeHtml(doc.sellerSnapshot.address)}</p>
-              <p class="tax-line">เลขผู้เสียภาษี: <span class="mono">${escapeHtml(
-                doc.sellerSnapshot.taxId || '-'
-              )}</span> (${escapeHtml(branchLabel)})${
-                doc.sellerSnapshot.phone ? ` · โทร: ${escapeHtml(doc.sellerSnapshot.phone)}` : ''
-              }</p>
+              ${
+                doc.sellerSnapshot.address
+                  ? `<p class="seller-address">${escapeHtml(doc.sellerSnapshot.address)}</p>`
+                  : ''
+              }
+              <div class="tax-line">${branchTagHtml}</div>
             </div>
           </div>
           <div class="title-block">
@@ -197,16 +208,11 @@ function renderPanelHtml(params: {
         settings.showImeiOnDocument && item.devices && item.devices.length > 0
           ? `<div class="imei-inline">${item.devices
               .map((dev) => {
-                const text = [
-                  [dev.brand, dev.model, dev.storageCapacity, dev.color].filter(Boolean).join(' '),
-                  dev.imei1 ? `IMEI:${dev.imei1}` : '',
-                  dev.imei2 ? `IMEI2:${dev.imei2}` : '',
-                  dev.serialNumber ? `S/N:${dev.serialNumber}` : '',
-                  dev.warrantyPeriod ? `(${dev.warrantyPeriod})` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-                return `<div>${escapeHtml(text)}</div>`;
+                const detailLines = formatDeviceDetailLines(dev);
+                if (detailLines.length === 0) return '';
+                return `<div class="device-group">${detailLines
+                  .map((lineText) => `<div class="device-detail-line">${escapeHtml(lineText)}</div>`)
+                  .join('')}</div>`;
               })
               .join('')}</div>`
           : '';
@@ -252,11 +258,6 @@ function renderPanelHtml(params: {
                 : ''
             }
             ${doc.notes ? `<p class="doc-note"><strong>หมายเหตุ:</strong> ${escapeHtml(doc.notes)}</p>` : ''}
-            ${
-              settings.templateFooterNote
-                ? `<p class="footer-note">${escapeHtml(settings.templateFooterNote)}</p>`
-                : ''
-            }
           </div>
           <div class="totals-right">
             ${
@@ -457,7 +458,8 @@ export function buildBulkPrintableDocumentHtml(params: {
       width: 100%;
       display: flex;
       flex-direction: column;
-      height: 100%;
+      height: auto;
+      min-height: 148.2mm;
       overflow: visible;
     }
     .slot-v-divider {
@@ -475,7 +477,8 @@ export function buildBulkPrintableDocumentHtml(params: {
       width: 148.5mm;
       display: flex;
       flex-direction: column;
-      height: 100%;
+      height: auto;
+      min-height: 100%;
       overflow: visible;
     }
     .slot-h-divider {
@@ -495,7 +498,7 @@ export function buildBulkPrintableDocumentHtml(params: {
       line-height: 1.42;
       color: #0f172a;
     }
-    .panel-top { flex-shrink: 0; }
+    .panel-top { flex-shrink: 0; height: auto; overflow: visible; }
     .items-grow { flex: 1 1 auto; margin-top: 6px; }
     .is-full .items-grow { margin-top: 10px; }
     .panel-bottom { margin-top: auto; padding-top: 6px; flex-shrink: 0; border-top: 1.5px solid #0f172a; }
@@ -511,24 +514,27 @@ export function buildBulkPrintableDocumentHtml(params: {
       border: 1.5px solid #d97706; background: #fffbeb; color: #78350f; border-radius: 4px;
     }
     .doc-header {
-      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
-      border-bottom: 1.5px solid #0f172a; padding-bottom: 5px;
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px;
+      height: auto; overflow: visible;
+      border-bottom: 1.5px solid #0f172a; padding-bottom: 6px;
     }
-    .is-full .doc-header { padding-bottom: 8px; }
+    .is-full .doc-header { padding-bottom: 9px; }
     .doc-header-cont {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
       border-bottom: 1.5px solid #0f172a; padding-bottom: 4px; margin-bottom: 4px;
       font-size: 10.5pt;
     }
-    .seller-block { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1; }
+    .seller-block { display: flex; align-items: flex-start; gap: 8px; min-width: 0; overflow: visible; }
     .seller-logo { width: 42px; height: 42px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 4px; flex-shrink: 0; }
     .is-full .seller-logo { width: 54px; height: 54px; }
-    .seller-info { min-width: 0; flex: 1; font-size: 11pt; line-height: 1.28; }
-    .seller-title-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-bottom: 1px; }
-    .seller-info h1 { margin: 0; font-size: 14pt; font-weight: 700; color: #0f172a; line-height: 1.18; }
+    .seller-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; font-size: 11pt; line-height: 1.28; height: auto; overflow: visible; }
+    .seller-title-row { display: flex; flex-direction: column; gap: 1px; }
+    .seller-info h1 { margin: 0; font-size: 14pt; font-weight: 700; color: #0f172a; line-height: 1.22; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
     .is-full .seller-info h1 { font-size: 15pt; }
-    .seller-info p { word-break: break-word; font-size: 11pt; line-height: 1.28; }
-    .tax-line { font-weight: 500; }
+    .seller-shop-sub { line-height: 1.24; word-break: break-word; }
+    .seller-address { white-space: pre-line; overflow-wrap: anywhere; word-break: break-word; font-size: 11pt; line-height: 1.3; }
+    .tax-line { display: flex; flex-wrap: wrap; gap: 2px 10px; font-weight: 500; font-size: 11pt; line-height: 1.28; }
+    .phone-part { white-space: nowrap; }
     .title-block { text-align: right; flex-shrink: 0; }
     .copy-badge {
       display: inline-block; border: 1px solid #0f172a; padding: 1px 7px;
@@ -539,14 +545,14 @@ export function buildBulkPrintableDocumentHtml(params: {
     .page-badge { font-size: 10pt; font-weight: 700; color: #1e293b; margin-top: 1px; }
     .meta-grid {
       display: grid; grid-template-columns: 1.32fr 0.92fr; gap: 10px;
-      padding: 5px 0; border-bottom: 1px solid #cbd5e1;
+      padding: 6px 0; border-bottom: 1px solid #cbd5e1;
       font-size: 11pt; line-height: 1.28;
     }
-    .is-full .meta-grid { padding: 8px 0; }
+    .is-full .meta-grid { padding: 9px 0; }
     .buyer-col { padding-right: 8px; border-right: 1px solid #e2e8f0; min-width: 0; }
     .section-label { font-size: 10pt; font-weight: 600; color: #64748b; margin-right: 4px; }
-    .buyer-name { font-weight: 700; font-size: 11pt; word-break: break-word; line-height: 1.28; }
-    .buyer-addr { color: #334155; font-size: 11pt; word-break: break-word; line-height: 1.28; margin-top: 1px; }
+    .buyer-name { font-weight: 700; font-size: 11pt; overflow-wrap: anywhere; word-break: break-word; line-height: 1.28; }
+    .buyer-addr { color: #334155; font-size: 11pt; white-space: pre-line; overflow-wrap: anywhere; word-break: break-word; line-height: 1.28; margin-top: 1px; }
     .buyer-inline-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; color: #1e293b; font-size: 11pt; }
     .doc-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 11pt; }
     .meta-row { display: flex; justify-content: space-between; gap: 6px; }
@@ -564,7 +570,7 @@ export function buildBulkPrintableDocumentHtml(params: {
       background: #f1f5f9; font-weight: 700; text-align: left;
     }
     .items-table td {
-      padding: 3px 4px; border-bottom: 1px solid #e2e8f0; vertical-align: top; word-break: break-word;
+      padding: 3.5px 4px; border-bottom: 1px solid #e2e8f0; vertical-align: top; word-break: break-word; overflow-wrap: anywhere;
     }
     .is-full .items-table td { padding: 6px 5px; }
     .items-table tr { break-inside: avoid; page-break-inside: avoid; }
@@ -574,8 +580,11 @@ export function buildBulkPrintableDocumentHtml(params: {
     .c-num { width: 14%; text-align: right !important; }
     .c-disc { width: 11%; text-align: right !important; }
     .c-total { width: 17%; text-align: right !important; font-weight: 600; }
-    .item-title { font-weight: 600; color: #0f172a; line-height: 1.26; }
-    .imei-inline { font-family: 'JetBrains Mono', monospace; font-size: 10pt; color: #475569; margin-top: 1px; line-height: 1.22; }
+    .item-title { font-weight: 700; color: #0f172a; line-height: 1.26; }
+    .imei-inline { font-family: 'JetBrains Mono', monospace; font-size: 10pt; color: #475569; margin-top: 2px; line-height: 1.25; }
+    .device-group { display: flex; flex-direction: column; gap: 1px; }
+    .device-group + .device-group { margin-top: 3px; }
+    .device-detail-line { word-break: break-word; overflow-wrap: anywhere; }
     .cont-notice {
       margin-top: auto; padding: 4px 6px 0 6px; text-align: right; font-size: 10pt;
       color: #475569; border-top: 1px dashed #cbd5e1; flex-shrink: 0;
@@ -589,7 +598,6 @@ export function buildBulkPrintableDocumentHtml(params: {
     .baht-box { padding: 4px 8px; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 10.5pt; }
     .stax-note { font-weight: 600; font-size: 10pt; color: #1e293b; }
     .doc-note { color: #334155; font-size: 10pt; word-break: break-word; line-height: 1.25; }
-    .footer-note { font-size: 10pt; color: #64748b; line-height: 1.22; }
     .totals-right { display: flex; flex-direction: column; gap: 2px; }
     .tot-row { display: flex; justify-content: space-between; gap: 6px; }
     .tot-grand {
@@ -608,7 +616,7 @@ export function buildBulkPrintableDocumentHtml(params: {
     .is-full .sig-line { height: 24px; }
     .sig-title { font-weight: 600; font-size: 10.5pt; color: #334155; line-height: 1.2; }
     .is-full .sig-title { font-size: 11pt; }
-    .sig-sub { font-size: 10pt; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+    .sig-sub { font-size: 10pt; color: #64748b; white-space: normal; word-break: break-word; line-height: 1.22; }
   </style>
 </head>
 <body>

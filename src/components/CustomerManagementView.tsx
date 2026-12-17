@@ -13,7 +13,15 @@ import {
   CustomerType,
   FinancialDocument,
 } from '../types/minitax';
-import { formatBuddhistDate, formatSatang } from '../utils/finance';
+import {
+  formatBuddhistDate,
+  formatSatang,
+  isValidPhoneFormat,
+  isValidThaiTaxIdFormat,
+  normalizeTaxIdDigits,
+  sanitizePhoneInput,
+  sanitizeTaxIdInput,
+} from '../utils/finance';
 
 interface CustomerManagementViewProps {
   customers: Customer[];
@@ -45,6 +53,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedHistoryCustomer, setSelectedHistoryCustomer] = useState<Customer | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const resetForm = () => {
     setEditingId(undefined);
@@ -58,6 +67,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     setPhone('');
     setEmail('');
     setNotes('');
+    setFormError(null);
   };
 
   const handleEdit = (c: Customer) => {
@@ -65,29 +75,40 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     setCustomerType(c.customerType);
     setName(c.name);
     setCompanyName(c.companyName || '');
-    setTaxId(c.taxId || '');
+    setTaxId(sanitizeTaxIdInput(c.taxId || ''));
     setAddress(c.address || '');
     setBranchType(c.branchType);
     setBranchCode(c.branchCode || '00000');
-    setPhone(c.phone || '');
+    setPhone(sanitizePhoneInput(c.phone || ''));
     setEmail(c.email || '');
     setNotes(c.notes || '');
+    setFormError(null);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     if (!name.trim() && !companyName.trim()) return;
+
+    if (taxId && !isValidThaiTaxIdFormat(taxId)) {
+      setFormError('เลขประจำตัวผู้เสียภาษีอากรต้องเป็นตัวเลขครบ 13 หลัก (หรือเว้นว่างหากไม่ระบุ)');
+      return;
+    }
+    if (phone && !isValidPhoneFormat(phone)) {
+      setFormError('เบอร์โทรศัพท์อนุญาตเฉพาะตัวเลข 0–9 และเครื่องหมายขีดกลาง (-) เท่านั้น');
+      return;
+    }
 
     const saved = onSaveCustomer({
       id: editingId,
       customerType,
       name: name.trim() || companyName.trim(),
       companyName: customerType === 'ORGANIZATION' ? companyName.trim() || name.trim() : undefined,
-      taxId: taxId.replace(/[\s-]/g, '').trim() || undefined,
+      taxId: normalizeTaxIdDigits(taxId) || undefined,
       address: address.trim() || undefined,
       branchType,
       branchCode: branchType === 'HEAD_OFFICE' ? '00000' : branchCode.trim(),
-      phone: phone.trim() || undefined,
+      phone: sanitizePhoneInput(phone) || undefined,
       email: email.trim() || undefined,
       notes: notes.trim() || undefined,
     });
@@ -160,6 +181,15 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
           </span>
         </div>
 
+        {formError && (
+          <div
+            role="alert"
+            className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs rounded-lg"
+          >
+            {formError}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
           <div className="md:col-span-3">
             <label className="block font-medium mb-1">ประเภทลูกค้า</label>
@@ -200,10 +230,14 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
             <label className="block font-medium mb-1">เลขประจำตัวผู้เสียภาษี (13 หลัก)</label>
             <input
               type="text"
-              maxLength={13}
+              inputMode="numeric"
+              maxLength={17}
               placeholder="ตัวเลข 13 หลัก"
               value={taxId}
-              onChange={(e) => setTaxId(e.target.value)}
+              onChange={(e) => {
+                setTaxId(sanitizeTaxIdInput(e.target.value));
+                setFormError(null);
+              }}
               className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
             />
           </div>
@@ -238,10 +272,14 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
           <div className="md:col-span-2">
             <label className="block font-medium mb-1">เบอร์โทรศัพท์</label>
             <input
-              type="text"
+              type="tel"
+              inputMode="tel"
               placeholder="08X-XXX-XXXX"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              onChange={(e) => {
+                setPhone(sanitizePhoneInput(e.target.value));
+                setFormError(null);
+              }}
               className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
             />
           </div>

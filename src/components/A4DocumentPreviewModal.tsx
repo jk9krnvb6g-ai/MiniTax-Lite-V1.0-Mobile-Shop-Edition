@@ -89,6 +89,13 @@ export const A4DocumentPreviewModal: React.FC<A4DocumentPreviewModalProps> = ({
     PRINT_LAYOUT_SPECS[printLayout] || PRINT_LAYOUT_SPECS[DEFAULT_PRINT_LAYOUT];
   const plannedSheets = planSheetsForDocuments(targetDocs, printLayout, settings, copyMode);
   const sheetCount = plannedSheets.length;
+  const hasHalfPageMultiSheetOverflow =
+    layoutSpec.isHalfPage &&
+    plannedSheets.some(
+      (s) =>
+        (s.topOrLeftSlot && s.topOrLeftSlot.slice.totalPages > 1) ||
+        (s.bottomOrRightSlot && s.bottomOrRightSlot.slice.totalPages > 1)
+    );
 
   const handlePrint = async () => {
     if (printingNow) return;
@@ -297,6 +304,22 @@ export const A4DocumentPreviewModal: React.FC<A4DocumentPreviewModalProps> = ({
               </button>
             </div>
           </div>
+
+          {hasHalfPageMultiSheetOverflow && (
+            <div className="px-5 py-2 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+              <span>
+                เอกสารมีรายการหรือรายละเอียดเครื่องจำนวนมาก ระบบแบ่งพิมพ์อัตโนมัติในโหมดครึ่งหน้าเพื่อไม่ให้ข้อมูลถูกตัดขาด — แนะนำใช้{' '}
+                <strong>A4 แนวตั้ง เต็มหน้า</strong> เพื่อให้อ่านสะดวกขึ้น
+              </span>
+              <button
+                type="button"
+                onClick={() => setPrintLayout('A4_PORTRAIT')}
+                className="px-2.5 py-1 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md transition-colors whitespace-nowrap"
+              >
+                สลับเป็น A4 แนวตั้ง เต็มหน้า
+              </button>
+            </div>
+          )}
 
           {sheetCount > MAX_SCREEN_PREVIEW_SHEETS && (
             <div className="px-5 py-2 bg-blue-50 border-b border-blue-200 text-xs font-medium text-blue-900">

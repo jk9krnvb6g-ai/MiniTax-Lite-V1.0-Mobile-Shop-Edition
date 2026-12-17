@@ -10,6 +10,7 @@ import { DOCUMENT_TYPE_LABELS_TH } from '../utils/pdfEngine';
 import {
   DEFAULT_PRINT_LAYOUT,
   DocumentPageSlice,
+  formatDeviceDetailLines,
   PlannedSheet,
   planSheetsForDocuments,
   PRINT_LAYOUT_SPECS,
@@ -54,7 +55,7 @@ const DocumentPanelContent: React.FC<{
       }`}
       style={{
         minHeight: isHalf ? '148.2mm' : '296mm',
-        height: '100%',
+        height: 'auto',
         paddingTop: `${pad.top}mm`,
         paddingRight: `${pad.right}mm`,
         paddingBottom: `${pad.bottom}mm`,
@@ -89,11 +90,12 @@ const DocumentPanelContent: React.FC<{
         {slice.pageIndex === 0 ? (
           <>
             <div
-              className={`flex items-start justify-between gap-3 border-b-[1.5px] border-slate-900 ${
-                isHalf ? 'pb-1.5' : 'pb-2.5'
+              className={`grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 border-b-[1.5px] border-slate-900 overflow-visible ${
+                isHalf ? 'pb-2' : 'pb-3'
               }`}
+              style={{ height: 'auto', overflow: 'visible' }}
             >
-              <div className={`flex items-start min-w-0 flex-1 ${isHalf ? 'gap-2.5' : 'gap-3'}`}>
+              <div className={`flex items-start min-w-0 ${isHalf ? 'gap-2.5' : 'gap-3'}`}>
                 {settings.showLogoOnDocument && logoUrl && (
                   <img
                     src={logoUrl}
@@ -104,41 +106,49 @@ const DocumentPanelContent: React.FC<{
                     } object-contain rounded border border-slate-200 shrink-0`}
                   />
                 )}
-                <div className="space-y-0.5 min-w-0 flex-1">
-                  <div className="flex flex-wrap items-baseline gap-x-2">
+                <div className="space-y-0.5 min-w-0 flex-1 overflow-visible">
+                  <div className="space-y-0.5">
                     <h1
                       className={`${
                         isHalf ? 'text-[14pt]' : 'text-[15pt]'
-                      } font-bold text-slate-900 leading-[1.18] break-words`}
+                      } font-bold text-slate-900 leading-[1.22] break-words whitespace-normal`}
+                      style={{ overflowWrap: 'anywhere' }}
                     >
                       {doc.sellerSnapshot.legalName || doc.sellerSnapshot.shopName}
                     </h1>
                     {doc.sellerSnapshot.legalName &&
                       doc.sellerSnapshot.shopName !== doc.sellerSnapshot.legalName && (
-                        <span className="text-[10pt] text-slate-600">
+                        <p className="text-[10pt] text-slate-600 leading-[1.24] break-words">
                           (ร้าน: {doc.sellerSnapshot.shopName})
-                        </span>
+                        </p>
                       )}
                   </div>
                   {doc.sellerSnapshot.address && (
-                    <p className="text-[11pt] text-slate-700 leading-[1.28] break-words">
+                    <p
+                      className="text-[11pt] text-slate-700 leading-[1.3] break-words whitespace-pre-line"
+                      style={{ overflowWrap: 'anywhere' }}
+                    >
                       {doc.sellerSnapshot.address}
                     </p>
                   )}
-                  <p className="text-[11pt] font-medium text-slate-900 leading-[1.28] break-words">
-                    เลขผู้เสียภาษี:{' '}
-                    <span className="font-mono tabular-nums">
-                      {doc.sellerSnapshot.taxId || '-'}
-                    </span>{' '}
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[11pt] font-medium text-slate-900 leading-[1.28] break-words">
                     <span>
-                      (
-                      {doc.sellerSnapshot.branchType === 'HEAD_OFFICE'
-                        ? 'สำนักงานใหญ่'
-                        : `สาขา ${doc.sellerSnapshot.branchCode || '00001'}`}
-                      )
+                      เลขผู้เสียภาษี:{' '}
+                      <span className="font-mono tabular-nums">
+                        {doc.sellerSnapshot.taxId || '-'}
+                      </span>{' '}
+                      <span>
+                        (
+                        {doc.sellerSnapshot.branchType === 'HEAD_OFFICE'
+                          ? 'สำนักงานใหญ่'
+                          : `สาขา ${doc.sellerSnapshot.branchCode || '00001'}`}
+                        )
+                      </span>
                     </span>
-                    {doc.sellerSnapshot.phone ? ` · โทร: ${doc.sellerSnapshot.phone}` : ''}
-                  </p>
+                    {doc.sellerSnapshot.phone && (
+                      <span className="whitespace-nowrap">โทร: {doc.sellerSnapshot.phone}</span>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -161,7 +171,7 @@ const DocumentPanelContent: React.FC<{
             {/* Buyer Snapshot & Document Info Grid */}
             <div
               className={`grid grid-cols-12 gap-3 border-b border-slate-300 text-[11pt] leading-[1.3] ${
-                isHalf ? 'py-1.5' : 'py-2.5'
+                isHalf ? 'py-2' : 'py-2.5'
               }`}
             >
               <div className="col-span-7 space-y-0.5 pr-2.5 border-r border-slate-200 min-w-0">
@@ -170,7 +180,10 @@ const DocumentPanelContent: React.FC<{
                   {doc.buyerSnapshot.companyName || doc.buyerSnapshot.name || 'ลูกค้าทั่วไป'}
                 </p>
                 {doc.buyerSnapshot.address && (
-                  <p className="text-[11pt] text-slate-700 break-words leading-[1.28]">
+                  <p
+                    className="text-[11pt] text-slate-700 break-words whitespace-pre-line leading-[1.28]"
+                    style={{ overflowWrap: 'anywhere' }}
+                  >
                     {doc.buyerSnapshot.address}
                   </p>
                 )}
@@ -231,8 +244,8 @@ const DocumentPanelContent: React.FC<{
             </div>
           </>
         ) : (
-          <div className="flex items-center justify-between gap-2 border-b-[1.5px] border-slate-900 pb-1 mb-1 text-[10.5pt]">
-            <div className="min-w-0 truncate">
+          <div className="flex items-start justify-between gap-2 border-b-[1.5px] border-slate-900 pb-1 mb-1 text-[10.5pt]">
+            <div className="min-w-0 break-words">
               <strong className="text-slate-900">
                 {doc.sellerSnapshot.legalName || doc.sellerSnapshot.shopName}
               </strong>
@@ -310,22 +323,18 @@ const DocumentPanelContent: React.FC<{
                   {settings.showImeiOnDocument &&
                     item.devices &&
                     item.devices.length > 0 && (
-                      <div className="mt-0.5 space-y-0.5 text-[10pt] font-mono text-slate-600 leading-[1.22] break-words">
-                        {item.devices.map((dev, dIdx) => (
-                          <div key={dev.id || dIdx}>
-                            {[
-                              [dev.brand, dev.model, dev.storageCapacity, dev.color]
-                                .filter(Boolean)
-                                .join(' '),
-                              dev.imei1 ? `IMEI:${dev.imei1}` : '',
-                              dev.imei2 ? `IMEI2:${dev.imei2}` : '',
-                              dev.serialNumber ? `S/N:${dev.serialNumber}` : '',
-                              dev.warrantyPeriod ? `(${dev.warrantyPeriod})` : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </div>
-                        ))}
+                      <div className="mt-0.5 space-y-1 text-[10pt] font-mono text-slate-600 leading-[1.26] break-words">
+                        {item.devices.map((dev, dIdx) => {
+                          const detailLines = formatDeviceDetailLines(dev);
+                          if (detailLines.length === 0) return null;
+                          return (
+                            <div key={dev.id || dIdx} className="space-y-0.5">
+                              {detailLines.map((lineText, lineIdx) => (
+                                <div key={lineIdx}>{lineText}</div>
+                              ))}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                 </td>
@@ -389,12 +398,6 @@ const DocumentPanelContent: React.FC<{
               {doc.notes && (
                 <p className="text-[10pt] text-slate-600 break-words leading-[1.25]">
                   <strong>หมายเหตุ:</strong> {doc.notes}
-                </p>
-              )}
-
-              {settings.templateFooterNote && (
-                <p className="text-[10pt] text-slate-500 leading-[1.22] break-words">
-                  {settings.templateFooterNote}
                 </p>
               )}
             </div>
@@ -474,7 +477,7 @@ const DocumentPanelContent: React.FC<{
                   }`}
                 />
                 <p className="font-semibold text-[10.5pt] leading-[1.2]">ผู้มีอำนาจลงนาม</p>
-                <p className="text-[10pt] text-slate-500 truncate leading-[1.2]">
+                <p className="text-[10pt] text-slate-500 break-words whitespace-normal leading-[1.22]">
                   {doc.sellerSnapshot.legalName || doc.sellerSnapshot.shopName}
                 </p>
               </div>

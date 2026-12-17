@@ -33,7 +33,14 @@ import {
   RollbackCandidate,
   SystemHealthReport,
 } from '../types/minitax';
-import { formatBuddhistDate } from '../utils/finance';
+import {
+  formatBuddhistDate,
+  isValidPhoneFormat,
+  isValidThaiTaxIdFormat,
+  normalizeTaxIdDigits,
+  sanitizePhoneInput,
+  sanitizeTaxIdInput,
+} from '../utils/finance';
 import { DOCUMENT_TYPE_LABELS_TH } from '../utils/pdfEngine';
 import { parseAndVerifyBackupFile } from '../utils/exportEngine';
 import {
@@ -152,6 +159,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     PRINT_LAYOUT_SPECS[selectableLayout] ||
     PRINT_LAYOUT_SPECS.A4_PORTRAIT_ORIGINAL_AND_COPY;
 
+  const [formError, setFormError] = useState<string | null>(null);
+
   const showSavedToast = (msg: string) => {
     setSavedBanner(msg);
     setTimeout(() => setSavedBanner(null), 4000);
@@ -159,7 +168,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    onSaveSettings(formState);
+    setFormError(null);
+    if (!isValidThaiTaxIdFormat(formState.taxId)) {
+      setFormError('กรุณากรอกเลขประจำตัวผู้เสียภาษีอากรให้ครบ 13 หลัก (ตัวเลข 0–9 และขีดกลาง - เท่านั้น)');
+      return;
+    }
+    if (formState.phone && !isValidPhoneFormat(formState.phone)) {
+      setFormError('เบอร์โทรศัพท์อนุญาตเฉพาะตัวเลข 0–9 และเครื่องหมายขีดกลาง (-) เท่านั้น');
+      return;
+    }
+    const normalizedSettings: ShopSettings = {
+      ...formState,
+      taxId: normalizeTaxIdDigits(formState.taxId),
+      phone: sanitizePhoneInput(formState.phone),
+    };
+    setFormState(normalizedSettings);
+    onSaveSettings(normalizedSettings);
     showSavedToast('บันทึกการตั้งค่าเรียบร้อยแล้ว');
   };
 
@@ -428,12 +452,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
               <input
                 type="text"
-                maxLength={13}
+                inputMode="numeric"
+                maxLength={17}
                 required
                 value={formState.taxId}
-                onChange={(e) => setFormState({ ...formState, taxId: e.target.value })}
+                onChange={(e) => {
+                  setFormState({ ...formState, taxId: sanitizeTaxIdInput(e.target.value) });
+                  setFormError(null);
+                }}
                 className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono"
               />
+              {formError && (
+                <p className="mt-1 text-[11px] text-red-600">{formError}</p>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -490,10 +521,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 เบอร์โทรศัพท์ *
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 required
                 value={formState.phone}
-                onChange={(e) => setFormState({ ...formState, phone: e.target.value })}
+                onChange={(e) => {
+                  setFormState({ ...formState, phone: sanitizePhoneInput(e.target.value) });
+                  setFormError(null);
+                }}
                 className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono"
               />
             </div>

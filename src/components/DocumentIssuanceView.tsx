@@ -33,8 +33,15 @@ import {
   bahtToSatang,
   calculateDocumentTotals,
   formatSatang,
+  hasDisallowedWholeBahtChars,
+  isValidThaiTaxIdFormat,
+  normalizeTaxIdDigits,
+  sanitizePhoneInput,
+  sanitizeTaxIdInput,
+  sanitizeWholeBahtDiscountInput,
   satangToBaht,
   validateDocumentForIssuance,
+  validateFinalBillDiscount,
 } from '../utils/finance';
 import {
   downloadDocumentPdfFile,
@@ -418,7 +425,31 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
     return Array.from(map.values()).slice(0, 6);
   }, [existingDocuments]);
 
-  const docDiscountSatang = bahtToSatang(documentDiscountBahtStr || 0);
+  const [discountInputNotice, setDiscountInputNotice] = useState<string | null>(null);
+  const [phoneInputNotice, setPhoneInputNotice] = useState<string | null>(null);
+
+  const discountableSubtotalSatang = useMemo(
+    () =>
+      items.reduce((acc, it) => {
+        const qty = Math.max(0, Number(it.quantity) || 0);
+        const unitPrice = Math.max(0, Math.round(it.unitPriceSatang || 0));
+        const gross = Math.round(qty * unitPrice);
+        const itemDisc = Math.min(gross, Math.max(0, Math.round(it.discountSatang || 0)));
+        return acc + Math.max(0, gross - itemDisc);
+      }, 0),
+    [items]
+  );
+
+  const discountValidation = useMemo(
+    () =>
+      validateFinalBillDiscount({
+        rawInput: documentDiscountBahtStr,
+        maxDiscountableSatang: discountableSubtotalSatang,
+      }),
+    [documentDiscountBahtStr, discountableSubtotalSatang]
+  );
+
+  const docDiscountSatang = discountValidation.valid ? discountValidation.discountSatang : 0;
   const totals = useMemo(
     () => calculateDocumentTotals(items, pricingMode, docDiscountSatang),
     [items, pricingMode, docDiscountSatang]
@@ -442,11 +473,12 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
     setSelectedCustomerId(found.id);
     setCustomerType(found.customerType);
     setBuyerName(found.companyName || found.name);
-    setBuyerTaxId(found.taxId || '');
+    setBuyerTaxId(sanitizeTaxIdInput(found.taxId || ''));
     setBuyerAddress(found.address || '');
     setBuyerBranchType(found.branchType);
     setBuyerBranchCode(found.branchCode || '00000');
-    setBuyerPhone(found.phone || '');
+    setBuyerPhone(sanitizePhoneInput(found.phone || ''));
+    setPhoneInputNotice(null);
     setCustomerSearchText(found.companyName || found.name);
     setShowCustomerSuggestions(false);
   };
@@ -636,11 +668,11 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
             ? 'ลูกค้าทั่วไป'
             : ''),
         companyName: customerType === 'ORGANIZATION' ? buyerName.trim() : undefined,
-        taxId: buyerTaxId.replace(/[\s-]/g, '').trim() || undefined,
+        taxId: normalizeTaxIdDigits(buyerTaxId) || undefined,
         address: buyerAddress.trim() || undefined,
         branchType: buyerBranchType,
         branchCode: buyerBranchType === 'HEAD_OFFICE' ? '00000' : buyerBranchCode.trim(),
-        phone: buyerPhone.trim() || undefined,
+        phone: sanitizePhoneInput(buyerPhone) || undefined,
       },
       contractNumber: contractNumber.trim() ? contractNumber.trim() : null,
       items: cleanedItems,
@@ -719,7 +751,10 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
       buyerName,
       buyerAddress,
       buyerTaxId,
+      buyerPhone,
       items,
+      documentDiscountBahtStr,
+      discountableSubtotalSatang,
       paymentMethod: effectivePaymentMethod,
       paidAmountSatang,
       grandTotalSatang: totals.grandTotalSatang,
@@ -813,12 +848,12 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
               customerType,
               name: buyerName.trim(),
               companyName: customerType === 'ORGANIZATION' ? buyerName.trim() : undefined,
-              taxId: buyerTaxId.replace(/[\s-]/g, '').trim() || undefined,
+              taxId: normalizeTaxIdDigits(buyerTaxId) || undefined,
               address: buyerAddress.trim() || undefined,
               branchType: buyerBranchType,
               branchCode:
                 buyerBranchType === 'HEAD_OFFICE' ? '00000' : buyerBranchCode.trim(),
-              phone: buyerPhone.trim() || undefined,
+              phone: sanitizePhoneInput(buyerPhone) || undefined,
             });
           }
           const payload = buildDocumentPayload();
@@ -1341,12 +1376,41 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                 </label>
                 <input
                   id="customer-phone-input"
-                  type="text"
+                  type="tel"
+                  inputMode="tel"
+                  aria-invalid={Boolean(invalidFieldIds['customer-phone-input'])}
                   placeholder="08X-XXX-XXXX"
                   value={buyerPhone}
-                  onChange={(e) => setBuyerPhone(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData('text');
+                    if (/[^0-9-]/.test(pasted)) {
+                      setPhoneInputNotice('เบอร์โทรศัพท์อนุญาตเฉพาะตัวเลข 0–9 และขีดกลาง (-) เท่านั้น');
+                    } else {
+                      setPhoneInputNotice(null);
+                    }
+                  }}
+                  onChange={(e) => {
+                    const rawVal = e.target.value;
+                    const sanitized = sanitizePhoneInput(rawVal);
+                    if (rawVal !== sanitized) {
+                      setPhoneInputNotice('อนุญาตเฉพาะตัวเลข 0–9 และขีดกลาง (-) เท่านั้น');
+                    } else {
+                      setPhoneInputNotice(null);
+                    }
+                    setBuyerPhone(sanitized);
+                    clearFieldInvalid('customer-phone-input');
+                  }}
+                  className={`w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border ${
+                    invalidFieldIds['customer-phone-input']
+                      ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                      : 'border-slate-300 dark:border-slate-700'
+                  }`}
                 />
+                {phoneInputNotice && (
+                  <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    {phoneInputNotice}
+                  </p>
+                )}
               </div>
 
               <div className="md:col-span-3">
@@ -1404,12 +1468,13 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                     <input
                       id="customer-taxid-input"
                       type="text"
-                      maxLength={13}
+                      inputMode="numeric"
+                      maxLength={17}
                       aria-invalid={Boolean(invalidFieldIds['customer-taxid-input'])}
                       placeholder="ตัวเลข 13 หลัก"
                       value={buyerTaxId}
                       onChange={(e) => {
-                        setBuyerTaxId(e.target.value);
+                        setBuyerTaxId(sanitizeTaxIdInput(e.target.value));
                         clearFieldInvalid('customer-taxid-input');
                       }}
                       className={`w-full px-3 py-2 font-mono rounded-lg bg-white dark:bg-slate-950 border ${
@@ -1418,6 +1483,11 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                           : 'border-slate-300 dark:border-slate-700'
                       }`}
                     />
+                    {buyerTaxId.length > 0 && !isValidThaiTaxIdFormat(buyerTaxId) && (
+                      <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                        กรอกแล้ว {normalizeTaxIdDigits(buyerTaxId).length}/13 หลัก (ต้องครบ 13 หลัก)
+                      </p>
+                    )}
                   </div>
 
                   <div className="md:col-span-3">
@@ -1891,17 +1961,69 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
             {/* Optional Discount Field */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
+                <label
+                  htmlFor="document-discount-input"
+                  className="block font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
                   ส่วนลดท้ายบิล (บาท)
                 </label>
                 <input
-                  type="number"
-                  min={0}
-                  step="0.01"
+                  id="document-discount-input"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  aria-invalid={Boolean(
+                    invalidFieldIds['document-discount-input'] || !discountValidation.valid
+                  )}
                   value={documentDiscountBahtStr}
-                  onChange={(e) => setDocumentDiscountBahtStr(e.target.value)}
-                  className="w-full px-3 py-2 font-mono tabular-nums border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+                  onKeyDown={(e) => {
+                    if (e.ctrlKey || e.metaKey || e.altKey) return;
+                    if (e.key.length === 1 && !/^[0-9]$/.test(e.key)) {
+                      e.preventDefault();
+                      setDiscountInputNotice(
+                        'ส่วนลดท้ายบิลอนุญาตเฉพาะตัวเลข 0–9 (จำนวนเต็มบาท) เท่านั้น ไม่รองรับ - . e/E หรือตัวอักษร'
+                      );
+                    }
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData('text').trim();
+                    if (hasDisallowedWholeBahtChars(pasted)) {
+                      e.preventDefault();
+                      setDiscountInputNotice(
+                        'ไม่อนุญาตให้วางค่าที่มีจุดทศนิยม (-) ช่องว่าง ตัวอักษร หรือ e/E กรุณาระบุเฉพาะตัวเลขจำนวนเต็มบาท (0–9)'
+                      );
+                    } else {
+                      setDiscountInputNotice(null);
+                    }
+                  }}
+                  onChange={(e) => {
+                    const rawVal = e.target.value;
+                    if (rawVal !== '' && hasDisallowedWholeBahtChars(rawVal)) {
+                      setDiscountInputNotice(
+                        'ส่วนลดท้ายบิลอนุญาตเฉพาะตัวเลข 0–9 (จำนวนเต็มบาท) เท่านั้น'
+                      );
+                      return;
+                    }
+                    setDiscountInputNotice(null);
+                    setDocumentDiscountBahtStr(sanitizeWholeBahtDiscountInput(rawVal));
+                    clearFieldInvalid('document-discount-input');
+                  }}
+                  onBlur={() => {
+                    if (documentDiscountBahtStr.trim() === '') {
+                      setDocumentDiscountBahtStr('0');
+                    }
+                  }}
+                  className={`w-full px-3 py-2 font-mono tabular-nums border rounded-lg bg-white dark:bg-slate-950 ${
+                    invalidFieldIds['document-discount-input'] || !discountValidation.valid
+                      ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
+                      : 'border-slate-300 dark:border-slate-700'
+                  }`}
                 />
+                {(!discountValidation.valid || discountInputNotice) && (
+                  <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                    {!discountValidation.valid ? discountValidation.error : discountInputNotice}
+                  </p>
+                )}
               </div>
 
               <div>

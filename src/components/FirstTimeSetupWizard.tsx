@@ -9,6 +9,13 @@ import {
   X,
 } from 'lucide-react';
 import { ShopSettings } from '../types/minitax';
+import {
+  isValidPhoneFormat,
+  isValidThaiTaxIdFormat,
+  normalizeTaxIdDigits,
+  sanitizePhoneInput,
+  sanitizeTaxIdInput,
+} from '../utils/finance';
 
 interface FirstTimeSetupWizardProps {
   initialSettings: ShopSettings;
@@ -59,8 +66,12 @@ export const FirstTimeSetupWizard: React.FC<FirstTimeSetupWizardProps> = ({
         setErrorMsg('กรุณากรอกที่อยู่ร้านค้า');
         return;
       }
-      if (!/^\d{13}$/.test(form.taxId.replace(/[\s-]/g, ''))) {
+      if (!isValidThaiTaxIdFormat(form.taxId)) {
         setErrorMsg('กรุณากรอกเลขประจำตัวผู้เสียภาษีให้ครบ 13 หลัก');
+        return;
+      }
+      if (form.phone && !isValidPhoneFormat(form.phone)) {
+        setErrorMsg('เบอร์โทรศัพท์อนุญาตเฉพาะตัวเลข 0–9 และเครื่องหมายขีดกลาง (-) เท่านั้น');
         return;
       }
     }
@@ -70,7 +81,8 @@ export const FirstTimeSetupWizard: React.FC<FirstTimeSetupWizardProps> = ({
   const handleFinish = () => {
     onComplete({
       ...form,
-      taxId: form.taxId.replace(/[\s-]/g, ''),
+      taxId: normalizeTaxIdDigits(form.taxId),
+      phone: sanitizePhoneInput(form.phone),
       firstTimeSetupCompleted: true,
     });
   };
@@ -191,10 +203,11 @@ export const FirstTimeSetupWizard: React.FC<FirstTimeSetupWizardProps> = ({
                 </label>
                 <input
                   type="text"
-                  maxLength={13}
+                  inputMode="numeric"
+                  maxLength={17}
                   placeholder="ตัวเลข 13 หลัก"
                   value={form.taxId}
-                  onChange={(e) => setForm({ ...form, taxId: e.target.value })}
+                  onChange={(e) => setForm({ ...form, taxId: sanitizeTaxIdInput(e.target.value) })}
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
                 />
               </div>
@@ -237,10 +250,11 @@ export const FirstTimeSetupWizard: React.FC<FirstTimeSetupWizardProps> = ({
                   เบอร์โทรศัพท์ร้านค้า
                 </label>
                 <input
-                  type="text"
+                  type="tel"
+                  inputMode="tel"
                   placeholder="เช่น 02-123-4567 หรือ 081-234-5678"
                   value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  onChange={(e) => setForm({ ...form, phone: sanitizePhoneInput(e.target.value) })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
                 />
               </div>

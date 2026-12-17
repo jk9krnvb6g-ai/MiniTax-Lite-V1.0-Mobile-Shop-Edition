@@ -1,5 +1,6 @@
 import {
   CalculatedDocumentItem,
+  DeviceIdentifier,
   FinancialDocument,
   PrintLayoutMode,
   ShopSettings,
@@ -320,40 +321,84 @@ export interface PlannedSheet {
   bottomOrRightSlot: PlannedSheetSlot | null;
 }
 
+/**
+ * Format mobile device metadata into clean discrete lines matching Section 07:
+ * - Specs + optional inline (warranty)
+ * - IMEI: ...
+ * - IMEI2: ...
+ * - S/N: ...
+ */
+export function formatDeviceDetailLines(dev: DeviceIdentifier): string[] {
+  const lines: string[] = [];
+  const specs = [dev.brand, dev.model, dev.storageCapacity, dev.color]
+    .map((s) => (s ? s.trim() : ''))
+    .filter(Boolean)
+    .join(' ');
+  const warranty = dev.warrantyPeriod ? dev.warrantyPeriod.trim() : '';
+
+  if (specs && warranty) {
+    lines.push(`${specs} (${warranty})`);
+  } else if (specs) {
+    lines.push(specs);
+  } else if (warranty) {
+    lines.push(`(${warranty})`);
+  }
+
+  if (dev.imei1 && dev.imei1.trim()) {
+    lines.push(`IMEI: ${dev.imei1.trim()}`);
+  }
+  if (dev.imei2 && dev.imei2.trim()) {
+    lines.push(`IMEI2: ${dev.imei2.trim()}`);
+  }
+  if (dev.serialNumber && dev.serialNumber.trim()) {
+    lines.push(`S/N: ${dev.serialNumber.trim()}`);
+  }
+  if (dev.notes && dev.notes.trim()) {
+    lines.push(dev.notes.trim());
+  }
+  return lines;
+}
+
+function visualCharLength(text: string): number {
+  return text.replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '').length;
+}
+
+function countWrappedLines(text: string | undefined | null, charsPerLine: number): number {
+  const raw = (text || '').trim();
+  if (!raw) return 0;
+  return raw
+    .split(/\r?\n/)
+    .reduce(
+      (sum, segment) => sum + Math.max(1, Math.ceil(visualCharLength(segment.trim()) / charsPerLine)),
+      0
+    );
+}
+
 function estimateItemHeightMm(
   item: CalculatedDocumentItem,
   spec: PrintLayoutSpec,
   showImeiOnDocument: boolean
 ): number {
   const isNarrowWidth = spec.panelWidthMm <= 160;
-  // ~95mm description column (48% of 197mm printable width) fits ~52 Thai chars at 11pt
-  const descCharsPerLine = isNarrowWidth ? 26 : 52;
-  const descLines = Math.max(
-    1,
-    Math.ceil((item.description || '').trim().length / descCharsPerLine)
-  );
-  const lineHeightMm = spec.isHalfPage ? 4.4 : 4.8;
+  // ~92mm description column (47% of 197mm printable width) fits ~56 visual Thai chars at 11pt
+  const descCharsPerLine = isNarrowWidth ? 26 : 56;
+  const descLines = Math.max(1, countWrappedLines(item.description, descCharsPerLine));
+  const lineHeightMm = spec.isHalfPage ? 4.2 : 4.6;
   const rowBasePaddingMm = spec.isHalfPage ? 1.4 : 2.2;
 
   let deviceHeightMm = 0;
   if (showImeiOnDocument && item.devices && item.devices.length > 0) {
-    // 10pt IMEI/detail line inside ~95mm column (~58 chars/line)
-    const devCharsPerLine = isNarrowWidth ? 32 : 58;
-    item.devices.forEach((dev) => {
-      const devLineText = [
-        dev.brand,
-        dev.model,
-        dev.storageCapacity,
-        dev.color,
-        dev.imei1 ? `IMEI:${dev.imei1}` : '',
-        dev.imei2 ? `IMEI2:${dev.imei2}` : '',
-        dev.serialNumber ? `S/N:${dev.serialNumber}` : '',
-        dev.warrantyPeriod ? `(${dev.warrantyPeriod})` : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-      const wrappedDevLines = Math.max(1, Math.ceil(devLineText.length / devCharsPerLine));
-      deviceHeightMm += wrappedDevLines * 3.7 + 0.3;
+    // 10pt device/IMEI lines inside ~92mm column (~62 visual chars/line)
+    const devCharsPerLine = isNarrowWidth ? 32 : 62;
+    item.devices.forEach((dev, idx) => {
+      const detailLines = formatDeviceDetailLines(dev);
+      detailLines.forEach((lineText) => {
+        const wrapped = Math.max(1, Math.ceil(visualCharLength(lineText) / devCharsPerLine));
+        deviceHeightMm += wrapped * 3.5;
+      });
+      if (detailLines.length > 0) {
+        deviceHeightMm += idx > 0 ? 0.5 : 0.4;
+      }
     });
   }
 
@@ -364,42 +409,77 @@ function estimateHeaderAndMetaMm(doc: FinancialDocument, spec: PrintLayoutSpec):
   const isCompactHeight = spec.panelHeightMm <= 155;
   const isNarrowWidth = spec.panelWidthMm <= 160;
 
-  // Shop header (14pt name + 11pt address + 11pt tax/phone; right title 16pt)
-  let mm = isCompactHeight ? 18.5 : 23;
-  const sellerAddrCharsPerLine = isNarrowWidth ? 30 : 58;
-  const sellerAddrLines = Math.max(
-    1,
-    Math.ceil((doc.sellerSnapshot.address || '').trim().length / sellerAddrCharsPerLine)
+  // Dynamic seller header block (14pt legal/shop name + optional alt shop name + address + tax/phone)
+  const sellerMainName = (doc.sellerSnapshot.legalName || doc.sellerSnapshot.shopName || '').trim();
+  const sellerNameCharsPerLine = isNarrowWidth ? 24 : 44;
+  const sellerNameLines = Math.max(1, countWrappedLines(sellerMainName, sellerNameCharsPerLine));
+  const hasSeparateShopSubline = Boolean(
+    doc.sellerSnapshot.legalName &&
+      doc.sellerSnapshot.shopName &&
+      doc.sellerSnapshot.shopName !== doc.sellerSnapshot.legalName
   );
-  if (sellerAddrLines > 1) {
-    mm += (sellerAddrLines - 1) * 4.0;
-  }
+  const sellerShopSubLines = hasSeparateShopSubline
+    ? countWrappedLines(`(ร้าน: ${doc.sellerSnapshot.shopName})`, isNarrowWidth ? 28 : 52)
+    : 0;
+
+  const sellerAddrCharsPerLine = isNarrowWidth ? 32 : 68;
+  const sellerAddrLines = Math.max(1, countWrappedLines(doc.sellerSnapshot.address, sellerAddrCharsPerLine));
+
+  const branchText =
+    doc.sellerSnapshot.branchType === 'HEAD_OFFICE'
+      ? 'สำนักงานใหญ่'
+      : `สาขา ${doc.sellerSnapshot.branchCode || '00001'}`;
+  const taxPhoneCombined = `เลขผู้เสียภาษี: ${doc.sellerSnapshot.taxId || '-'} (${branchText})${
+    doc.sellerSnapshot.phone ? ` · โทร: ${doc.sellerSnapshot.phone}` : ''
+  }`;
+  const sellerTaxPhoneLines = Math.max(
+    1,
+    countWrappedLines(taxPhoneCombined, isNarrowWidth ? 32 : 70)
+  );
+
+  // Title block minimum height (~18mm for badge + h2 + subtitle)
+  const sellerBlockHeightMm =
+    sellerNameLines * 4.8 +
+    sellerShopSubLines * 3.6 +
+    sellerAddrLines * 3.6 +
+    sellerTaxPhoneLines * 3.6 +
+    2.5;
+  let mm = Math.max(isCompactHeight ? 18.5 : 22.0, sellerBlockHeightMm);
 
   if (doc.status === 'CANCELLED' || doc.status === 'REPLACED') {
     mm += 7.5;
   }
 
-  // Buyer + Document metadata block (11pt across 197mm full printable width)
+  // Buyer + Document metadata block (11pt across printable width)
   const buyerName = doc.buyerSnapshot.companyName || doc.buyerSnapshot.name || '';
   const buyerAddr = doc.buyerSnapshot.address || '';
   const buyerCharsPerLine = isNarrowWidth ? 26 : 56;
-  const buyerNameLines = Math.max(1, Math.ceil(buyerName.length / buyerCharsPerLine));
-  const buyerAddrLines = buyerAddr ? Math.ceil(buyerAddr.length / buyerCharsPerLine) : 0;
+  const buyerNameLines = Math.max(1, countWrappedLines(buyerName, buyerCharsPerLine));
+  const buyerAddrLines = buyerAddr ? countWrappedLines(buyerAddr, buyerCharsPerLine) : 0;
   const hasBuyerTaxOrPhone = Boolean(doc.buyerSnapshot.taxId || doc.buyerSnapshot.phone);
-  const leftMetaLines = buyerNameLines + buyerAddrLines + (hasBuyerTaxOrPhone ? 1 : 0);
+  const buyerMetaText = [
+    doc.buyerSnapshot.taxId ? `เลขผู้เสียภาษี: ${doc.buyerSnapshot.taxId} (สนญ.)` : '',
+    doc.buyerSnapshot.phone ? `โทร: ${doc.buyerSnapshot.phone}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const buyerTaxLines = hasBuyerTaxOrPhone
+    ? Math.max(1, countWrappedLines(buyerMetaText, buyerCharsPerLine))
+    : 0;
+  const leftMetaLines = buyerNameLines + buyerAddrLines + buyerTaxLines;
 
   const hasContract = Boolean(doc.contractNumber && doc.contractNumber.trim() !== '');
   const rightMetaLines = 3 + (hasContract ? 1 : 0) + (doc.referenceDocumentNumber ? 1 : 0);
 
   const metaLines = Math.max(leftMetaLines, rightMetaLines);
-  mm += Math.max(isCompactHeight ? 16.5 : 20, metaLines * (isCompactHeight ? 4.3 : 4.8) + 2.5);
+  mm += Math.max(isCompactHeight ? 16.0 : 20, metaLines * (isCompactHeight ? 4.1 : 4.7) + 2.5);
 
   if (doc.documentType === 'CN' || doc.documentType === 'DN') {
     mm += 9.5;
   }
 
   // Table header row (11pt)
-  mm += isCompactHeight ? 6.8 : 8.2;
+  mm += isCompactHeight ? 6.0 : 8.5;
   return mm;
 }
 
@@ -410,26 +490,19 @@ function estimateTotalsAndSignaturesMm(
 ): number {
   const isCompactHeight = spec.panelHeightMm <= 155;
   // Totals block (11pt VAT rows + 14pt Grand Total)
-  let mm = isCompactHeight ? 18.5 : 23;
-  if (doc.totalDiscountSatang > 0) mm += 4.3;
-  if (doc.outstandingSatang > 0) mm += 4.3;
+  let mm = isCompactHeight ? 18.5 : 23.5;
+  if (doc.totalDiscountSatang > 0) mm += 4.2;
+  if (doc.outstandingSatang > 0) mm += 4.2;
   if (doc.notes && doc.notes.trim()) {
     const noteLines = Math.max(
       1,
-      Math.ceil(doc.notes.trim().length / (spec.panelWidthMm <= 160 ? 28 : 50))
+      countWrappedLines(doc.notes, spec.panelWidthMm <= 160 ? 30 : 54)
     );
-    mm += noteLines * 4.0;
-  }
-  if (settings.templateFooterNote && settings.templateFooterNote.trim()) {
-    const footLines = Math.max(
-      1,
-      Math.ceil(settings.templateFooterNote.trim().length / (spec.panelWidthMm <= 160 ? 32 : 56))
-    );
-    mm += footLines * 3.6;
+    mm += noteLines * 3.8;
   }
   if (settings.showSignatureBlocks) {
-    // 10.5pt title + signature space + 10pt date
-    mm += isCompactHeight ? 13.5 : 20;
+    // 10.5pt title + signature space + 10pt date/wrapped company name
+    mm += isCompactHeight ? 14.5 : 21;
   }
   return mm;
 }
