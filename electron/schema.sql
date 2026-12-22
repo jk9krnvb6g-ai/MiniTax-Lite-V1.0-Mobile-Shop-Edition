@@ -1,5 +1,5 @@
--- MiniTax Lite V1.1 — Mobile Shop Edition (SAM-DEV V1.3 Desktop Adaptation)
--- Production SQLite Schema (minitax.db) — Schema Version 2
+-- MiniTax Lite V2.0 — Mobile Shop Edition (SAM-DEV V1.3 Desktop Adaptation)
+-- Production SQLite Schema (minitax.db) — Schema Version 4
 -- All monetary values are stored as INTEGER Satang (1 THB = 100 Satang).
 
 PRAGMA foreign_keys = ON;
@@ -99,9 +99,14 @@ CREATE TABLE IF NOT EXISTS documents (
   corrected_amount_satang INTEGER,
   difference_amount_satang INTEGER,
   cancelled_at TEXT,
+  cancelled_by TEXT,
   cancellation_reason TEXT,
   replaced_by_document_id TEXT,
   replaced_by_document_number TEXT,
+  is_deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT,
+  deleted_by TEXT,
+  deleted_reason TEXT,
   notes TEXT,
   template_version TEXT NOT NULL,
   archived_pdf_path TEXT,
@@ -210,7 +215,14 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   entity_id TEXT NOT NULL,
   timestamp TEXT NOT NULL,
   operator_info TEXT,
-  details TEXT NOT NULL
+  details TEXT NOT NULL,
+  document_id TEXT,
+  document_number TEXT,
+  reason TEXT,
+  previous_values_json TEXT,
+  new_values_json TEXT,
+  related_document_id TEXT,
+  application_version TEXT
 );
 
 -- Performance Indexes for 100,000+ documents (Section 32)
@@ -228,5 +240,33 @@ CREATE INDEX IF NOT EXISTS idx_customers_tax_id ON customers(tax_id);
 CREATE INDEX IF NOT EXISTS idx_device_imei1 ON device_identifiers(imei_1);
 CREATE INDEX IF NOT EXISTS idx_device_imei2 ON device_identifiers(imei_2);
 CREATE INDEX IF NOT EXISTS idx_device_serial ON device_identifiers(serial_number);
+CREATE TABLE IF NOT EXISTS master_suggestions (
+  id TEXT PRIMARY KEY,
+  category TEXT NOT NULL CHECK (category IN ('PRODUCT_NAME', 'BRAND', 'MODEL', 'RAM', 'STORAGE', 'COLOR', 'WARRANTY')),
+  value TEXT NOT NULL,
+  normalized_value TEXT NOT NULL,
+  parent_brand TEXT NOT NULL DEFAULT '',
+  normalized_parent_brand TEXT NOT NULL DEFAULT '',
+  default_category TEXT,
+  default_unit_price_satang INTEGER,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT,
+  is_seed INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(category, normalized_parent_brand, normalized_value)
+);
+
+CREATE TABLE IF NOT EXISTS app_flags (
+  flag_key TEXT PRIMARY KEY,
+  flag_value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_documents_is_deleted ON documents(is_deleted);
+CREATE INDEX IF NOT EXISTS idx_documents_status_deleted ON documents(status, is_deleted);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_document_id ON audit_logs(document_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_purchase_vat_invoice ON purchase_vat(invoice_number);
 CREATE INDEX IF NOT EXISTS idx_purchase_vat_period ON purchase_vat(tax_period);
+CREATE INDEX IF NOT EXISTS idx_master_suggestions_cat_norm ON master_suggestions(category, normalized_parent_brand, normalized_value);
+CREATE INDEX IF NOT EXISTS idx_master_suggestions_usage ON master_suggestions(category, usage_count DESC, last_used_at DESC);

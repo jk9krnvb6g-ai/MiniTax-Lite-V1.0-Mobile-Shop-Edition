@@ -1,5 +1,5 @@
 /**
- * MiniTax Lite V1.1 — SAM-DEV V1.3 Shared Maintenance, Migration, Update, Backup & Health Engine
+ * MiniTax Lite V2.0 — SAM-DEV V1.3 Shared Maintenance, Migration, Update, Backup & Health Engine
  *
  * Used by:
  * - electron/main.cjs (GUI / IPC + startup migration + health check + restart)
@@ -17,8 +17,174 @@ const path = require('path');
 const crypto = require('crypto');
 
 const MINITAX_APP_ID = 'com.minitax.lite.mobileshop';
-const MINITAX_APP_VERSION = '1.1.0';
-const MINITAX_SCHEMA_VERSION = 2;
+const MINITAX_APP_VERSION = '2.0.0';
+const MINITAX_SCHEMA_VERSION = 4;
+
+const INITIAL_BRAND_SEEDS = [
+  'Apple',
+  'Samsung',
+  'Huawei',
+  'realme',
+  'OPPO',
+  'vivo',
+  'Xiaomi',
+  'Redmi',
+  'POCO',
+  'HONOR',
+  'Infinix',
+  'TECNO',
+  'Sony',
+  'Sharp',
+  'Nokia',
+  'Motorola',
+  'ASUS',
+  'OnePlus',
+  'Google',
+  'Nothing'
+];
+
+const INITIAL_RAM_SEEDS = [
+  '2GB',
+  '3GB',
+  '4GB',
+  '6GB',
+  '8GB',
+  '12GB',
+  '16GB',
+  '24GB',
+  '32GB'
+];
+
+const INITIAL_STORAGE_SEEDS = [
+  '32GB',
+  '64GB',
+  '128GB',
+  '256GB',
+  '512GB',
+  '1TB',
+  '2TB'
+];
+
+const MASTER_SEED_FLAGS = {
+  BRANDS: 'seeded_brands_v1',
+  RAM: 'seeded_ram_v1',
+  STORAGE: 'seeded_storage_v1'
+};
+
+function normalizeSuggestionText(value) {
+  return String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function cleanSuggestionText(value) {
+  return String(value ?? '').trim().replace(/\s+/g, ' ');
+}
+
+function ensureMasterDataTablesAndSeed(db, nowIso) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS master_suggestions (
+      id TEXT PRIMARY KEY,
+      category TEXT NOT NULL CHECK (category IN ('PRODUCT_NAME', 'BRAND', 'MODEL', 'RAM', 'STORAGE', 'COLOR', 'WARRANTY')),
+      value TEXT NOT NULL,
+      normalized_value TEXT NOT NULL,
+      parent_brand TEXT NOT NULL DEFAULT '',
+      normalized_parent_brand TEXT NOT NULL DEFAULT '',
+      default_category TEXT,
+      default_unit_price_satang INTEGER,
+      usage_count INTEGER NOT NULL DEFAULT 0,
+      last_used_at TEXT,
+      is_seed INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(category, normalized_parent_brand, normalized_value)
+    );
+    CREATE TABLE IF NOT EXISTS app_flags (
+      flag_key TEXT PRIMARY KEY,
+      flag_value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_master_suggestions_cat_norm ON master_suggestions(category, normalized_parent_brand, normalized_value);
+    CREATE INDEX IF NOT EXISTS idx_master_suggestions_usage ON master_suggestions(category, usage_count DESC, last_used_at DESC);
+  `);
+
+  const ts = nowIso || new Date().toISOString();
+  const hasFlagStmt = db.prepare('SELECT flag_value FROM app_flags WHERE flag_key = ?');
+  const setFlagStmt = db.prepare(
+    'INSERT OR REPLACE INTO app_flags (flag_key, flag_value, updated_at) VALUES (?, ?, ?)'
+  );
+  const insertSeedStmt = db.prepare(
+    `INSERT OR IGNORE INTO master_suggestions (
+      id, category, value, normalized_value, parent_brand, normalized_parent_brand,
+      default_category, default_unit_price_satang, usage_count, last_used_at, is_seed, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, '', '', NULL, NULL, 0, NULL, 1, ?, ?)`
+  );
+
+  const seedGroupIfNeeded = (flagKey, category, items) => {
+    const existingFlag = hasFlagStmt.get(flagKey);
+    if (existingFlag && existingFlag.flag_value === '1') {
+      return; // Never re-seed after initial seeding (deleted seeds stay permanently deleted!)
+    }
+    items.forEach((rawValue, index) => {
+      const value = cleanSuggestionText(rawValue);
+      const norm = normalizeSuggestionText(value);
+      if (!norm) return;
+      const id = `seed-${category.toLowerCase()}-${norm.replace(/[^a-z0-9]+/g, '-')}-${index}`;
+      insertSeedStmt.run(id, category, value, norm, ts, ts);
+    });
+    setFlagStmt.run(flagKey, '1', ts);
+  };
+
+  seedGroupIfNeeded(MASTER_SEED_FLAGS.BRANDS, 'BRAND', INITIAL_BRAND_SEEDS);
+  seedGroupIfNeeded(MASTER_SEED_FLAGS.RAM, 'RAM', INITIAL_RAM_SEEDS);
+  seedGroupIfNeeded(MASTER_SEED_FLAGS.STORAGE, 'STORAGE', INITIAL_STORAGE_SEEDS);
+}
+
+function ensureSoftDeleteAndAuditColumns(db) {
+  const docsTableExists = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='documents'")
+    .get();
+  if (docsTableExists) {
+    const docCols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));
+    if (!docCols.has('cancelled_by')) {
+      db.exec('ALTER TABLE documents ADD COLUMN cancelled_by TEXT;');
+    }
+    if (!docCols.has('is_deleted')) {
+      db.exec('ALTER TABLE documents ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!docCols.has('deleted_at')) {
+      db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
+    }
+    if (!docCols.has('deleted_by')) {
+      db.exec('ALTER TABLE documents ADD COLUMN deleted_by TEXT;');
+    }
+    if (!docCols.has('deleted_reason')) {
+      db.exec('ALTER TABLE documents ADD COLUMN deleted_reason TEXT;');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_documents_is_deleted ON documents(is_deleted);');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_documents_status_deleted ON documents(status, is_deleted);');
+  }
+
+  const auditTableExists = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='audit_logs'")
+    .get();
+  if (auditTableExists) {
+    const auditCols = new Set(db.prepare('PRAGMA table_info(audit_logs)').all().map((c) => c.name));
+    const additions = [
+      ['document_id', 'TEXT'],
+      ['document_number', 'TEXT'],
+      ['reason', 'TEXT'],
+      ['previous_values_json', 'TEXT'],
+      ['new_values_json', 'TEXT'],
+      ['related_document_id', 'TEXT'],
+      ['application_version', 'TEXT']
+    ];
+    for (const [colName, colType] of additions) {
+      if (!auditCols.has(colName)) {
+        db.exec(`ALTER TABLE audit_logs ADD COLUMN ${colName} ${colType};`);
+      }
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_document_id ON audit_logs(document_id, timestamp DESC);');
+  }
+}
 
 /**
  * Trusted Ed25519 Public Key PEM for production release verification.
@@ -369,9 +535,10 @@ function migrateDatabaseIfNeeded(db, portableRootDir) {
   }
 
   const currentVersion = Number(meta.schema_version || 1);
+  let migrated = false;
 
-  if (currentVersion < 2) {
-    // Mandatory backup before any schema migration (Section 04)
+  if (currentVersion < MINITAX_SCHEMA_VERSION) {
+    // Mandatory backup before any schema migration (Section 04 / Section 13)
     if (portableRootDir) {
       const dirs = ensurePortableLayout(portableRootDir);
       if (fs.existsSync(dirs.dbFile)) {
@@ -382,14 +549,9 @@ function migrateDatabaseIfNeeded(db, portableRootDir) {
         ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
           now.getMinutes()
         ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
-        const preMigPath = path.join(dirs.backup, `MiniTax_Backup_PreMigration_${stamp}.db`);
+        const preMigPath = path.join(dirs.backup, `MiniTax_Backup_PreMigration_v${currentVersion}_to_v${MINITAX_SCHEMA_VERSION}_${stamp}.db`);
         try {
-          if (typeof db.backup === 'function') {
-            // Synchronous fallback copy ensures immediate pre-migration snapshot before ALTER TABLE
-            fs.copyFileSync(dirs.dbFile, preMigPath);
-          } else {
-            fs.copyFileSync(dirs.dbFile, preMigPath);
-          }
+          fs.copyFileSync(dirs.dbFile, preMigPath);
           appendMaintenanceLog(
             portableRootDir,
             'INFO',
@@ -402,50 +564,105 @@ function migrateDatabaseIfNeeded(db, portableRootDir) {
       }
     }
 
-    // Safe migration v1 -> v2: add contract_number column without touching existing rows or wiping DB
-    const columns = db.prepare('PRAGMA table_info(documents)').all();
-    const hasContractCol = columns.some((c) => c.name === 'contract_number');
-
     const migrateTx = db.transaction(() => {
-      if (!hasContractCol) {
-        db.exec('ALTER TABLE documents ADD COLUMN contract_number TEXT;');
+      // v1 -> v2: contract_number & performance indexes
+      if (currentVersion < 2) {
+        const docsTableExists = db
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='documents'")
+          .get();
+        if (docsTableExists) {
+          const columns = db.prepare('PRAGMA table_info(documents)').all();
+          if (!columns.some((c) => c.name === 'contract_number')) {
+            db.exec('ALTER TABLE documents ADD COLUMN contract_number TEXT;');
+          }
+          db.exec('CREATE INDEX IF NOT EXISTS idx_documents_contract_number ON documents(contract_number);');
+          db.exec('CREATE INDEX IF NOT EXISTS idx_documents_issue_created ON documents(issue_date DESC, created_at DESC);');
+        }
+        const itemsTableExists = db
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='document_items'")
+          .get();
+        if (itemsTableExists) {
+          db.exec('CREATE INDEX IF NOT EXISTS idx_document_items_doc_line ON document_items(document_id, line_number ASC);');
+        }
+        db.prepare(
+          `INSERT OR IGNORE INTO schema_migrations (migration_id, source_schema_version, target_schema_version, executed_at, migration_result)
+           VALUES (?, ?, ?, ?, ?)`
+        ).run(`mig-1-to-2-${Date.now()}`, currentVersion, 2, nowIso, 'SUCCESS');
       }
-      db.exec('CREATE INDEX IF NOT EXISTS idx_documents_contract_number ON documents(contract_number);');
-      db.exec('CREATE INDEX IF NOT EXISTS idx_documents_issue_created ON documents(issue_date DESC, created_at DESC);');
-      db.exec('CREATE INDEX IF NOT EXISTS idx_document_items_doc_line ON document_items(document_id, line_number ASC);');
+
+      // v2 -> v3: master_suggestions, app_flags, defensive ram column check on device_identifiers, one-time seed
+      const devTableExists = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='device_identifiers'")
+        .get();
+      if (devTableExists) {
+        const devCols = db.prepare('PRAGMA table_info(device_identifiers)').all();
+        if (!devCols.some((c) => c.name === 'ram')) {
+          db.exec('ALTER TABLE device_identifiers ADD COLUMN ram TEXT;');
+        }
+      }
+
+      ensureMasterDataTablesAndSeed(db, nowIso);
+
+      // v3 -> v4: soft delete fields on documents + structured audit history columns on audit_logs
+      ensureSoftDeleteAndAuditColumns(db);
+
       db.prepare(
         `UPDATE app_metadata SET schema_version = ?, application_version = ?, migration_metadata = ?`
-      ).run(2, MINITAX_APP_VERSION, JSON.stringify({ lastMigration: 'v1_to_v2_contract_number', at: nowIso }));
+      ).run(
+        MINITAX_SCHEMA_VERSION,
+        MINITAX_APP_VERSION,
+        JSON.stringify({
+          lastMigration: `v${currentVersion}_to_v${MINITAX_SCHEMA_VERSION}_soft_delete_and_audit`,
+          at: nowIso
+        })
+      );
       db.prepare(
         `INSERT OR IGNORE INTO schema_migrations (migration_id, source_schema_version, target_schema_version, executed_at, migration_result)
          VALUES (?, ?, ?, ?, ?)`
-      ).run(`mig-1-to-2-${Date.now()}`, currentVersion, 2, nowIso, 'SUCCESS');
+      ).run(`mig-${currentVersion}-to-4-${Date.now()}`, currentVersion, MINITAX_SCHEMA_VERSION, nowIso, 'SUCCESS');
     });
 
     migrateTx();
+    migrated = true;
     if (portableRootDir) {
       appendMaintenanceLog(
         portableRootDir,
         'INFO',
         'MIGRATE_DB',
-        'อัปเกรดโครงสร้างฐานข้อมูล v1 -> v2 (เพิ่มคอลัมน์ contract_number) สำเร็จโดยรักษาข้อมูลเดิมครบถ้วน'
+        `อัปเกรดโครงสร้างฐานข้อมูล v${currentVersion} -> v${MINITAX_SCHEMA_VERSION} (Document Editing, Soft Delete & Audit History) สำเร็จโดยรักษาข้อมูลเดิมครบถ้วน`
       );
     }
-    return { migrated: true, fromVersion: currentVersion, schemaVersion: 2 };
+    return { migrated: true, fromVersion: currentVersion, schemaVersion: MINITAX_SCHEMA_VERSION };
   }
 
-  // Also ensure index exists if column existed already
+  // Defensive idempotent ensure for indexes and tables even when already at v4
   try {
-    const columns = db.prepare('PRAGMA table_info(documents)').all();
-    if (!columns.some((c) => c.name === 'contract_number')) {
-      db.exec('ALTER TABLE documents ADD COLUMN contract_number TEXT;');
+    const docsTableExists = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='documents'")
+      .get();
+    if (docsTableExists) {
+      const columns = db.prepare('PRAGMA table_info(documents)').all();
+      if (!columns.some((c) => c.name === 'contract_number')) {
+        db.exec('ALTER TABLE documents ADD COLUMN contract_number TEXT;');
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_documents_contract_number ON documents(contract_number);');
     }
-    db.exec('CREATE INDEX IF NOT EXISTS idx_documents_contract_number ON documents(contract_number);');
+    const devTableExists = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='device_identifiers'")
+      .get();
+    if (devTableExists) {
+      const devCols = db.prepare('PRAGMA table_info(device_identifiers)').all();
+      if (!devCols.some((c) => c.name === 'ram')) {
+        db.exec('ALTER TABLE device_identifiers ADD COLUMN ram TEXT;');
+      }
+    }
+    ensureMasterDataTablesAndSeed(db, nowIso);
+    ensureSoftDeleteAndAuditColumns(db);
   } catch {
-    // Ignore if table not created yet
+    // Ignore if schema not created yet
   }
 
-  return { migrated: false, schemaVersion: currentVersion };
+  return { migrated, schemaVersion: currentVersion };
 }
 
 function createPreUpdateBackup(portableRootDir, db) {
@@ -468,16 +685,382 @@ function createPreUpdateBackup(portableRootDir, db) {
   return Promise.resolve(backupDbPath);
 }
 
-function checkRollbackCompatibility({ previousVersion, previousSchemaVersion, currentSchemaVersion }) {
+function checkRollbackCompatibility({
+  previousVersion,
+  previousSchemaVersion,
+  currentSchemaVersion,
+  hasTransactionsAfterUpdate = false
+}) {
   if (Number(previousSchemaVersion) < Number(currentSchemaVersion)) {
     return {
       compatible: false,
+      allowAutoDbRestore: false,
       messageTh: `ไม่สามารถย้อนกลับไปยัง V${previousVersion} ได้โดยตรง เนื่องจากฐานข้อมูลถูกอัปเกรดเป็น Schema v${currentSchemaVersion} แล้ว (เวอร์ชันเก่ารองรับสูงสุด v${previousSchemaVersion})`
+    };
+  }
+  if (hasTransactionsAfterUpdate) {
+    return {
+      compatible: true,
+      allowAutoDbRestore: false,
+      messageTh: `สามารถย้อนกลับเฉพาะไฟล์โปรแกรมไปยัง V${previousVersion} ได้ (Schema v${currentSchemaVersion}) แต่ห้ามกู้คืนฐานข้อมูลเก่าโดยอัตโนมัติเนื่องจากมีรายการเอกสารใหม่หลังอัปเดต`
     };
   }
   return {
     compatible: true,
-    messageTh: `สามารถย้อนกลับไปยัง V${previousVersion} ได้อย่างปลอดภัย (Schema v${currentSchemaVersion})`
+    allowAutoDbRestore: false,
+    messageTh: `สามารถย้อนกลับไปยัง V${previousVersion} ได้อย่างปลอดภัย (Schema v${currentSchemaVersion}) โดยรักษาฐานข้อมูลล่าสุดและไฟล์สำรองทุกชุด`
+  };
+}
+
+/**
+ * Validate every entry inside an Update ZIP to guarantee it can NEVER overwrite
+ * user data (Data/, Documents/, Attachments/, Backup/, Reports/, Assets/, Tools/, config.json)
+ * or inject an empty/default minitax.db.
+ */
+function validateUpdatePackageContents(entryPaths) {
+  const paths = Array.isArray(entryPaths) ? entryPaths : [];
+  const errors = [];
+  if (paths.length === 0) {
+    return { valid: false, errors: ['ไฟล์แพ็กเกจอัปเดตว่างเปล่า'] };
+  }
+  for (const raw of paths) {
+    const normalized = String(raw || '').replace(/\\/g, '/').trim();
+    if (!normalized || normalized.endsWith('/')) continue;
+    const baseName = normalized.split('/').pop().toLowerCase();
+    if (baseName === 'minitax.db' || baseName === 'minitax.db-wal' || baseName === 'minitax.db-shm') {
+      errors.push(`ไม่อนุญาตให้มีไฟล์ฐานข้อมูลในแพ็กเกจอัปเดต: ${raw}`);
+      continue;
+    }
+    const safety = isSafeUpdateArchivePath(normalized);
+    if (!safety.safe) {
+      errors.push(safety.reason);
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Verify that an existing portable installation has valid root identity, config,
+ * SQLite database, UUID, and integrity BEFORE any update or migration begins.
+ */
+function verifyExistingInstallationIdentity(portableRootDir, db) {
+  const dirs = getPortablePaths(portableRootDir);
+  const errors = [];
+  const config = readPortableConfig(portableRootDir);
+
+  if (!fs.existsSync(dirs.data)) {
+    errors.push(`ไม่พบโฟลเดอร์ฐานข้อมูล Data/ (${dirs.data})`);
+  }
+  if (!fs.existsSync(dirs.dbFile) && !db) {
+    errors.push(`ไม่พบไฟล์ฐานข้อมูลเดิม Data/minitax.db (${dirs.dbFile})`);
+  }
+  if (!config || !config.version) {
+    errors.push('ไม่พบหรืออ่านไฟล์ config.json ของการติดตั้งเดิมไม่ได้');
+  }
+
+  let databaseUuid = null;
+  let schemaVersion = 0;
+  let applicationVersion = null;
+  let integrityOk = false;
+
+  if (db) {
+    try {
+      const checkRow = db.prepare('PRAGMA integrity_check').get();
+      const checkVal = checkRow ? Object.values(checkRow)[0] : '';
+      integrityOk = String(checkVal).toLowerCase() === 'ok';
+      if (!integrityOk) {
+        errors.push(`ฐานข้อมูล SQLite ไม่ผ่านการตรวจสอบความสมบูรณ์: ${checkVal}`);
+      }
+      const meta = db
+        .prepare('SELECT database_uuid, schema_version, application_version FROM app_metadata LIMIT 1')
+        .get();
+      if (!meta || !meta.database_uuid) {
+        errors.push('ไม่พบ Database UUID ในตาราง app_metadata');
+      } else {
+        databaseUuid = String(meta.database_uuid);
+        schemaVersion = Number(meta.schema_version || 0);
+        applicationVersion = String(meta.application_version || '');
+      }
+    } catch (err) {
+      errors.push(`ไม่สามารถตรวจสอบข้อมูลประจำตัวฐานข้อมูลได้: ${err.message}`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    portableRoot: path.resolve(portableRootDir),
+    dbFile: dirs.dbFile,
+    configVersion: config ? String(config.version) : null,
+    databaseUuid,
+    schemaVersion,
+    applicationVersion,
+    integrityOk,
+    errors
+  };
+}
+
+/**
+ * Capture a non-destructive production fingerprint BEFORE or AFTER an upgrade.
+ * Uses the exact same sales/VAT recognition rules as src/utils/finance.ts.
+ */
+function captureDatabaseUpgradeSnapshot(db, portableRootDir) {
+  const dirs = portableRootDir ? getPortablePaths(portableRootDir) : null;
+  const meta = db
+    .prepare('SELECT database_uuid, schema_version, application_version FROM app_metadata LIMIT 1')
+    .get();
+  const checkRow = db.prepare('PRAGMA integrity_check').get();
+  const integrityOk = String(checkRow ? Object.values(checkRow)[0] : '').toLowerCase() === 'ok';
+
+  const hasTable = (name) =>
+    Boolean(
+      db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name)
+    );
+
+  const customerCount = hasTable('customers')
+    ? Number(db.prepare('SELECT COUNT(*) AS cnt FROM customers').get().cnt || 0)
+    : 0;
+  const documentItemsCount = hasTable('document_items')
+    ? Number(db.prepare('SELECT COUNT(*) AS cnt FROM document_items').get().cnt || 0)
+    : 0;
+  const auditLogsCount = hasTable('audit_logs')
+    ? Number(db.prepare('SELECT COUNT(*) AS cnt FROM audit_logs').get().cnt || 0)
+    : 0;
+  const masterSuggestionsCount = hasTable('master_suggestions')
+    ? Number(db.prepare('SELECT COUNT(*) AS cnt FROM master_suggestions').get().cnt || 0)
+    : 0;
+
+  const docCols = hasTable('documents')
+    ? new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name))
+    : new Set();
+  const hasIsDeleted = docCols.has('is_deleted');
+
+  const documentCounts = {
+    total: 0,
+    issued: 0,
+    cancelled: 0,
+    replaced: 0,
+    draft: 0,
+    hiddenDeleted: 0
+  };
+  let grossSalesSatang = 0;
+  let outputVatSatang = 0;
+  let pdfTotalReferenced = 0;
+  let pdfPresentCount = 0;
+  let pdfMissingCount = 0;
+
+  if (hasTable('documents')) {
+    const selectCols = [
+      'document_type',
+      'status',
+      'counts_as_primary_sale',
+      'recognizes_output_vat',
+      'vat_amount_satang',
+      'grand_total_satang',
+      'archived_pdf_path',
+      hasIsDeleted ? 'is_deleted' : '0 AS is_deleted'
+    ].join(', ');
+    const rows = db.prepare(`SELECT ${selectCols} FROM documents`).all();
+    for (const r of rows) {
+      documentCounts.total += 1;
+      if (Number(r.is_deleted || 0) === 1) documentCounts.hiddenDeleted += 1;
+      if (r.status === 'DRAFT') {
+        documentCounts.draft += 1;
+        continue;
+      }
+      if (r.status === 'CANCELLED') {
+        documentCounts.cancelled += 1;
+        continue;
+      }
+      if (r.status === 'REPLACED') {
+        documentCounts.replaced += 1;
+        continue;
+      }
+      if (r.status === 'ISSUED') {
+        documentCounts.issued += 1;
+        if (r.document_type === 'CN') {
+          grossSalesSatang -= Number(r.grand_total_satang || 0);
+          if (Number(r.recognizes_output_vat || 0) === 1) {
+            outputVatSatang -= Number(r.vat_amount_satang || 0);
+          }
+        } else if (r.document_type === 'DN') {
+          grossSalesSatang += Number(r.grand_total_satang || 0);
+          if (Number(r.recognizes_output_vat || 0) === 1) {
+            outputVatSatang += Number(r.vat_amount_satang || 0);
+          }
+        } else {
+          if (Number(r.counts_as_primary_sale || 0) === 1) {
+            grossSalesSatang += Number(r.grand_total_satang || 0);
+          }
+          if (Number(r.recognizes_output_vat || 0) === 1) {
+            outputVatSatang += Number(r.vat_amount_satang || 0);
+          }
+        }
+      }
+
+      if (r.archived_pdf_path && dirs) {
+        pdfTotalReferenced += 1;
+        const fullPdf = path.join(dirs.root, r.archived_pdf_path);
+        if (fs.existsSync(fullPdf)) pdfPresentCount += 1;
+        else pdfMissingCount += 1;
+      }
+    }
+  }
+
+  const documentSequences = {};
+  if (hasTable('document_sequences')) {
+    const seqRows = db
+      .prepare('SELECT document_type, period_key, current_sequence FROM document_sequences')
+      .all();
+    for (const s of seqRows) {
+      documentSequences[`${s.document_type}:${s.period_key}`] = Number(s.current_sequence || 0);
+    }
+  }
+
+  let settingsSnapshot = {
+    shopName: '',
+    taxId: '',
+    firstTimeSetupCompleted: false,
+    printLayout: ''
+  };
+  if (hasTable('settings')) {
+    const row = db
+      .prepare(
+        'SELECT shop_json, vat_json, numbering_json, printing_json, preferences_json FROM settings WHERE id = 1 LIMIT 1'
+      )
+      .get();
+    if (row) {
+      const safeParse = (raw) => {
+        try {
+          return raw ? JSON.parse(stripUtf8Bom(raw)) : {};
+        } catch {
+          return {};
+        }
+      };
+      const merged = {
+        ...safeParse(row.shop_json),
+        ...safeParse(row.vat_json),
+        ...safeParse(row.numbering_json),
+        ...safeParse(row.printing_json),
+        ...safeParse(row.preferences_json)
+      };
+      settingsSnapshot = {
+        shopName: String(merged.shopName || ''),
+        taxId: String(merged.taxId || ''),
+        firstTimeSetupCompleted: Boolean(merged.firstTimeSetupCompleted),
+        printLayout: String(merged.printLayout || '')
+      };
+    }
+  }
+
+  const backupFilesCount =
+    dirs && fs.existsSync(dirs.backup)
+      ? fs
+          .readdirSync(dirs.backup)
+          .filter((f) => f.startsWith('MiniTax_Backup_') && (f.endsWith('.zip') || f.endsWith('.db')))
+          .length
+      : 0;
+
+  return {
+    capturedAt: new Date().toISOString(),
+    databaseUuid: meta ? String(meta.database_uuid || '') : '',
+    schemaVersion: meta ? Number(meta.schema_version || 0) : 0,
+    applicationVersion: meta ? String(meta.application_version || '') : '',
+    integrityOk,
+    customerCount,
+    documentCounts,
+    documentItemsCount,
+    documentSequences,
+    grossSalesSatang,
+    outputVatSatang,
+    auditLogsCount,
+    masterSuggestionsCount,
+    backupFilesCount,
+    settingsSnapshot,
+    historicalPdfCheck: {
+      referenced: pdfTotalReferenced,
+      present: pdfPresentCount,
+      missing: pdfMissingCount
+    }
+  };
+}
+
+/**
+ * Compare pre-update and post-update snapshots strictly.
+ * Any missing record, UUID change, sequence reset, sales/VAT drift, or setup-flag reset fails.
+ */
+function compareUpgradeSnapshots(before, after) {
+  const mismatches = [];
+
+  if (!after.integrityOk) {
+    mismatches.push('ฐานข้อมูลหลังอัปเดตไม่ผ่าน PRAGMA integrity_check');
+  }
+  if (before.databaseUuid !== after.databaseUuid) {
+    mismatches.push(`Database UUID เปลี่ยนแปลง (${before.databaseUuid} -> ${after.databaseUuid})`);
+  }
+  if (after.customerCount < before.customerCount) {
+    mismatches.push(`จำนวนลูกค้าลดลง (${before.customerCount} -> ${after.customerCount})`);
+  }
+  if (after.documentCounts.total < before.documentCounts.total) {
+    mismatches.push(`จำนวนเอกสารทั้งหมดลดลง (${before.documentCounts.total} -> ${after.documentCounts.total})`);
+  }
+  if (after.documentCounts.issued < before.documentCounts.issued) {
+    mismatches.push(`จำนวนเอกสารปกติลดลง (${before.documentCounts.issued} -> ${after.documentCounts.issued})`);
+  }
+  if (after.documentCounts.cancelled < before.documentCounts.cancelled) {
+    mismatches.push(`จำนวนเอกสารยกเลิกลดลง (${before.documentCounts.cancelled} -> ${after.documentCounts.cancelled})`);
+  }
+  if (after.documentCounts.replaced < before.documentCounts.replaced) {
+    mismatches.push(`จำนวนเอกสารที่ถูกแทนที่ลดลง (${before.documentCounts.replaced} -> ${after.documentCounts.replaced})`);
+  }
+  if (after.documentCounts.draft < before.documentCounts.draft) {
+    mismatches.push(`จำนวนฉบับร่างลดลง (${before.documentCounts.draft} -> ${after.documentCounts.draft})`);
+  }
+  if (after.documentCounts.hiddenDeleted < before.documentCounts.hiddenDeleted) {
+    mismatches.push(`จำนวนเอกสารที่ซ่อน/ลบแล้วลดลง (${before.documentCounts.hiddenDeleted} -> ${after.documentCounts.hiddenDeleted})`);
+  }
+  if (after.documentItemsCount < before.documentItemsCount) {
+    mismatches.push(`จำนวนรายการสินค้าในเอกสารลดลง (${before.documentItemsCount} -> ${after.documentItemsCount})`);
+  }
+  if (after.auditLogsCount < before.auditLogsCount) {
+    mismatches.push(`จำนวนบันทึกประวัติ (Audit Logs) ลดลง (${before.auditLogsCount} -> ${after.auditLogsCount})`);
+  }
+  if (after.masterSuggestionsCount < before.masterSuggestionsCount) {
+    mismatches.push(`จำนวนข้อมูลแบรนด์/รายการแนะนำลดลง (${before.masterSuggestionsCount} -> ${after.masterSuggestionsCount})`);
+  }
+  if (after.grossSalesSatang !== before.grossSalesSatang) {
+    mismatches.push(`ยอดขายรวมเปลี่ยนหลังอัปเดต (${before.grossSalesSatang} -> ${after.grossSalesSatang} สตางค์)`);
+  }
+  if (after.outputVatSatang !== before.outputVatSatang) {
+    mismatches.push(`ยอดภาษีขายรวมเปลี่ยนหลังอัปเดต (${before.outputVatSatang} -> ${after.outputVatSatang} สตางค์)`);
+  }
+  for (const [key, prevSeq] of Object.entries(before.documentSequences || {})) {
+    const nextSeq = Number((after.documentSequences || {})[key] || 0);
+    if (nextSeq < prevSeq) {
+      mismatches.push(`เลขลำดับเอกสาร ${key} ถูกรีเซ็ตหรือลดลง (${prevSeq} -> ${nextSeq})`);
+    }
+  }
+  if (before.settingsSnapshot.firstTimeSetupCompleted && !after.settingsSnapshot.firstTimeSetupCompleted) {
+    mismatches.push('สถานะ firstTimeSetupCompleted ถูกรีเซ็ตเป็น false (อาจทำให้ขึ้นหน้าตั้งค่าเริ่มต้นซ้ำ)');
+  }
+  if (before.settingsSnapshot.shopName && after.settingsSnapshot.shopName !== before.settingsSnapshot.shopName) {
+    mismatches.push(`ชื่อร้านค้าเปลี่ยนแปลง (${before.settingsSnapshot.shopName} -> ${after.settingsSnapshot.shopName})`);
+  }
+  if (before.settingsSnapshot.taxId && after.settingsSnapshot.taxId !== before.settingsSnapshot.taxId) {
+    mismatches.push('เลขประจำตัวผู้เสียภาษีร้านค้าเปลี่ยนแปลงหลังอัปเดต');
+  }
+  if (after.historicalPdfCheck.missing > before.historicalPdfCheck.missing) {
+    mismatches.push(
+      `พบไฟล์ PDF ย้อนหลังสูญหายเพิ่ม (${before.historicalPdfCheck.missing} -> ${after.historicalPdfCheck.missing})`
+    );
+  }
+
+  return {
+    ok: mismatches.length === 0,
+    mismatches,
+    summaryTh:
+      mismatches.length === 0
+        ? 'ตรวจสอบหลังอัปเดตผ่านครบทุกข้อ: UUID, ยอดขาย, VAT, ลำดับบิล, เอกสารทุกสถานะ, Audit Logs และตั้งค่าเดิมอยู่ครบ'
+        : `พบความผิดปกติหลังอัปเดต ${mismatches.length} รายการ — กรุณาเข้าสู่โหมดกู้คืน (Recovery Mode)`
   };
 }
 
@@ -668,6 +1251,10 @@ module.exports = {
   releaseMaintenanceLock,
   isProtectedUserPath,
   isSafeUpdateArchivePath,
+  validateUpdatePackageContents,
+  verifyExistingInstallationIdentity,
+  captureDatabaseUpgradeSnapshot,
+  compareUpgradeSnapshots,
   isProductionSigningConfigured,
   verifyManifestSignature,
   verifyPackageSha256,
@@ -680,5 +1267,13 @@ module.exports = {
   stripUtf8Bom,
   readJsonFileSafe,
   writeJsonNoBomSync,
-  readPortableConfig
+  readPortableConfig,
+  INITIAL_BRAND_SEEDS,
+  INITIAL_RAM_SEEDS,
+  INITIAL_STORAGE_SEEDS,
+  MASTER_SEED_FLAGS,
+  normalizeSuggestionText,
+  cleanSuggestionText,
+  ensureMasterDataTablesAndSeed,
+  ensureSoftDeleteAndAuditColumns
 };

@@ -14,7 +14,7 @@ const mainBackend = require(path.join(ROOT_DIR, 'electron', 'main.cjs'));
 test('1. Package configuration, lockfile sync, and offline Vite base path', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'minitax-lite');
-  assert.equal(pkg.version, '1.1.0');
+  assert.equal(pkg.version, '2.0.0');
   assert.equal(pkg.main, 'electron/main.cjs');
   assert.equal(pkg.scripts['electron:dev'], 'electron .');
   assert.ok(pkg.scripts['electron:rebuild']?.includes('electron-builder'));
@@ -45,7 +45,7 @@ test('1. Package configuration, lockfile sync, and offline Vite base path', () =
   assert.ok(fs.existsSync(lockPath), 'package-lock.json must exist');
   const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
   assert.equal(lock.name, 'minitax-lite');
-  assert.equal(lock.version, '1.1.0');
+  assert.equal(lock.version, '2.0.0');
   const lockKeys = Object.keys(lock.packages || {});
   assert.equal(lock.packages?.['node_modules/typescript']?.version, '5.9.3');
   assert.equal(lockKeys.some((k) => k.includes('@typescript/typescript-')), false);
@@ -235,7 +235,7 @@ test('4. Real SQLite WAL integration: schema, persistence, contractNumber leadin
     const issuedFirst = mainBackend.issueDocumentTransactional(db, issuePayload, 'ISSUED');
     assert.equal(issuedFirst.documentNumber, 'TR-2569-000001');
     assert.equal(issuedFirst.contractNumber, '000123');
-    assert.equal(issuedFirst.templateVersion, '1.1.0');
+    assert.equal(issuedFirst.templateVersion, '2.0.0');
 
     // Retry with identical idempotencyKey must NOT increment sequence
     const issuedRetry = mainBackend.issueDocumentTransactional(db, issuePayload, 'ISSUED');
@@ -291,7 +291,7 @@ test('5. JSON UTF-8 without BOM guarantee and legacy BOM config compatibility', 
       'Newly created config.json must NOT contain UTF-8 BOM'
     );
     const parsedDirect = JSON.parse(cfgBytes.toString('utf8'));
-    assert.equal(parsedDirect.version, '1.1.0');
+    assert.equal(parsedDirect.version, '2.0.0');
 
     // Simulate legacy config.json written with UTF-8 BOM + custom user settings
     const legacyCfg = Buffer.concat([
@@ -320,7 +320,7 @@ test('6. Windows CI workflow uses pwsh for UTF-8 blocks, pure ASCII for PS 5.1 b
   assert.ok(wf.includes('[System.Text.UTF8Encoding]::new($false)'), 'CI config.json writer must omit BOM');
   assert.ok(wf.includes('$env:GITHUB_WORKSPACE'), 'Smoke test must stage outside TEMP under GITHUB_WORKSPACE');
   assert.equal(wf.includes('$env:RUNNER_TEMP'), true); // Only checked in leak assertion, NOT as Extract target
-  assert.equal(wf.includes('Expand-Archive -Path "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -DestinationPath $env:RUNNER_TEMP'), false);
+  assert.equal(wf.includes('Expand-Archive -Path "release/MiniTax_Lite_V2.0_Windows_x64_Portable.zip" -DestinationPath $env:RUNNER_TEMP'), false);
   assert.ok(wf.includes('--smoke-run-id=$runId'), 'CI must pass unique --smoke-run-id per smoke run');
   assert.ok(wf.includes('--smoke-result-file=$resultFile'), 'CI must pass --smoke-result-file independent of STDOUT');
   assert.ok(wf.includes('Read-SafeLogText'), 'CI must normalize null/empty STDOUT and STDERR logs before regex usage');
@@ -331,7 +331,8 @@ test('6. Windows CI workflow uses pwsh for UTF-8 blocks, pure ASCII for PS 5.1 b
   assert.ok(wf.includes('ci-diagnostics'), 'CI must preserve diagnostic logs under release/ci-diagnostics');
   assert.ok(wf.includes('if: always()'), 'Artifact upload step must preserve diagnostics on failure');
   assert.equal(wf.includes('continue-on-error'), false, 'CI must NEVER use continue-on-error to hide benchmark failures');
-  assert.ok(wf.includes('MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip'), 'CI must build Fast Portable ZIP');
+  assert.ok(wf.includes('MiniTax_Lite_V2.0_Windows_x64_Fast_Portable.zip'), 'CI must build Fast Portable ZIP');
+  assert.ok(wf.includes('MiniTax_Lite_V2.0_Windows_x64_Update.zip'), 'CI release notes must document separate Update ZIP status');
   assert.ok(wf.includes('startup-performance.log'), 'CI must verify startup-performance.log output');
   assert.ok(wf.includes('-le 5'), 'CI must benchmark 5 cold-flag and 5 warm-flag launches');
   assert.equal(/[—–“”‘’]/.test(wf), false, 'Workflow YAML must not contain Unicode dashes or smart quotes in PS syntax');
@@ -408,7 +409,7 @@ test('8. Pre-migration mandatory backup, composite indexes, bounded startup snap
 
     const metaAfter = db.prepare('SELECT database_uuid, schema_version FROM app_metadata LIMIT 1').get();
     assert.equal(metaAfter.database_uuid, 'legacy-v1-uuid', 'Existing DB UUID must be preserved');
-    assert.equal(Number(metaAfter.schema_version), 2, 'Schema must upgrade to v2');
+    assert.equal(Number(metaAfter.schema_version), 4, 'Schema must upgrade to v4');
 
     const indexes = db
       .prepare("SELECT name FROM sqlite_master WHERE type='index'")
@@ -475,7 +476,7 @@ test('9. Atomic smoke test result writer emits BOM-free JSON cleanly without lef
     const resultPath = path.join(tempRoot, 'nested', 'smoke_result.json');
     const payload = {
       runId: 'run-abc-123',
-      applicationVersion: '1.1.0',
+      applicationVersion: '2.0.0',
       distributionMode: 'SINGLE_PORTABLE',
       startupKind: 'COLD_START',
       startupDurationMs: 1420.5,
@@ -483,7 +484,7 @@ test('9. Atomic smoke test result writer emits BOM-free JSON cleanly without lef
       memoryRssMb: 129.4,
       databasePath: path.join(tempRoot, 'Data', 'minitax.db'),
       databaseUuid: 'uuid-test-999',
-      schemaVersion: 2,
+      schemaVersion: 4,
       journalMode: 'wal',
       integrityResult: 'ok',
       applicationReady: true,
@@ -502,9 +503,9 @@ test('9. Atomic smoke test result writer emits BOM-free JSON cleanly without lef
 
     const parsed = JSON.parse(bytes.toString('utf8'));
     assert.equal(parsed.runId, 'run-abc-123');
-    assert.equal(parsed.applicationVersion, '1.1.0');
+    assert.equal(parsed.applicationVersion, '2.0.0');
     assert.equal(parsed.distributionMode, 'SINGLE_PORTABLE');
-    assert.equal(parsed.schemaVersion, 2);
+    assert.equal(parsed.schemaVersion, 4);
     assert.equal(parsed.journalMode, 'wal');
     assert.equal(parsed.integrityResult, 'ok');
     assert.equal(parsed.applicationReady, true);

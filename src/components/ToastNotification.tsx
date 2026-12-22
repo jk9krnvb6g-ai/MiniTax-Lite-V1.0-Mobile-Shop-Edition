@@ -32,36 +32,32 @@ const VARIANT_STYLES: Record<
   }
 > = {
   success: {
-    wrapper:
-      'bg-emerald-50 dark:bg-emerald-950/90 border-emerald-300 dark:border-emerald-700 shadow-lg',
-    title: 'text-emerald-950 dark:text-emerald-100',
-    desc: 'text-emerald-800 dark:text-emerald-300',
-    iconClass: 'text-emerald-600 dark:text-emerald-400',
-    closeBtn: 'text-emerald-600 hover:text-emerald-900 dark:text-emerald-400',
+    wrapper: 'bg-white border-[#059669]/40 ring-1 ring-[#059669]/15 shadow-xl',
+    title: 'text-[#065F46]',
+    desc: 'text-[#475569]',
+    iconClass: 'text-[#059669]',
+    closeBtn: 'text-[#64748B] hover:text-[#0F172A]',
   },
   warning: {
-    wrapper:
-      'bg-amber-50 dark:bg-amber-950/90 border-amber-300 dark:border-amber-700 shadow-lg',
-    title: 'text-amber-950 dark:text-amber-100',
-    desc: 'text-amber-800 dark:text-amber-300',
-    iconClass: 'text-amber-600 dark:text-amber-400',
-    closeBtn: 'text-amber-700 hover:text-amber-950 dark:text-amber-400',
+    wrapper: 'bg-white border-[#D97706]/40 ring-1 ring-[#D97706]/15 shadow-xl',
+    title: 'text-[#92400E]',
+    desc: 'text-[#475569]',
+    iconClass: 'text-[#D97706]',
+    closeBtn: 'text-[#64748B] hover:text-[#0F172A]',
   },
   error: {
-    wrapper:
-      'bg-red-50 dark:bg-red-950/90 border-red-300 dark:border-red-700 shadow-lg',
-    title: 'text-red-950 dark:text-red-100',
-    desc: 'text-red-800 dark:text-red-300',
-    iconClass: 'text-red-600 dark:text-red-400',
-    closeBtn: 'text-red-600 hover:text-red-900 dark:text-red-400',
+    wrapper: 'bg-white border-[#DC2626]/40 ring-1 ring-[#DC2626]/15 shadow-xl',
+    title: 'text-[#991B1B]',
+    desc: 'text-[#475569]',
+    iconClass: 'text-[#DC2626]',
+    closeBtn: 'text-[#64748B] hover:text-[#0F172A]',
   },
   loading: {
-    wrapper:
-      'bg-blue-50 dark:bg-blue-950/90 border-blue-300 dark:border-blue-700 shadow-lg',
-    title: 'text-blue-950 dark:text-blue-100',
-    desc: 'text-blue-800 dark:text-blue-300',
-    iconClass: 'text-blue-600 dark:text-blue-400',
-    closeBtn: 'text-blue-600 hover:text-blue-900 dark:text-blue-400',
+    wrapper: 'bg-white border-[#2563EB]/40 ring-1 ring-[#2563EB]/15 shadow-xl',
+    title: 'text-[#0B2860]',
+    desc: 'text-[#475569]',
+    iconClass: 'text-[#2563EB]',
+    closeBtn: 'text-[#64748B] hover:text-[#0F172A]',
   },
 };
 

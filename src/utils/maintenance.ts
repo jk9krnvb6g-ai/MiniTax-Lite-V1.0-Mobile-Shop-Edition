@@ -12,8 +12,9 @@ import {
 import { compareSemver } from './finance';
 
 export const MINITAX_APP_ID = 'com.minitax.lite.mobileshop';
-export const MINITAX_APP_VERSION = '1.1.0';
-export const MINITAX_SCHEMA_VERSION = 2;
+export const MINITAX_APP_VERSION = '2.0.0';
+export const MINITAX_APP_NAME = 'MiniTax Lite V2.0 — Mobile Shop Edition';
+export const MINITAX_SCHEMA_VERSION = 4;
 export const DEFAULT_TRUSTED_UPDATE_REPO = 'jk9krnvb6g-ai/MiniTax-Lite-V1.0-Mobile-Shop-Edition';
 
 /**

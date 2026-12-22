@@ -5,21 +5,33 @@ import {
   History,
   BarChart3,
   Settings,
-  Store,
-  AlertTriangle
 } from 'lucide-react';
+import {
+  AppShell,
+  LoadingState,
+  Notification,
+  Sidebar,
+} from './components/ui/DesignSystem';
 import {
   AuditLogRecord,
   BackupHistoryItem,
+  BulkDocumentActionResult,
   Customer,
+  DocumentAuditAction,
+  DocumentEditOptions,
   FinancialDocument,
+  MasterSuggestion,
   PrintLayoutMode,
   PurchaseVatRecord,
+  ReplaceDocumentOptions,
   RollbackCandidate,
+  SaveSuggestionInput,
   ShopSettings,
+  SuggestionMutationResult,
   SystemHealthReport,
   UpdateHistoryItem
 } from './types/minitax';
+import { THAI_FEEDBACK_MESSAGES } from './utils/masterData';
 import { DEFAULT_SHOP_SETTINGS, repository } from './repositories/browserRepository';
 import {
   createElectronRepository,
@@ -57,14 +69,7 @@ const FirstTimeSetupWizard = React.lazy(() =>
 );
 
 function LazyViewFallback() {
-  return (
-    <div className="flex items-center justify-center py-16 text-sm text-slate-500">
-      <div className="flex items-center gap-2.5 px-4 py-2.5 bg-white border border-slate-200 rounded-xl shadow-xs">
-        <span className="w-4 h-4 rounded-full border-2 border-blue-600 border-t-transparent animate-spin" />
-        <span>กำลังโหลดหน้าจอ...</span>
-      </div>
-    </div>
-  );
+  return <LoadingState label="กำลังโหลดหน้าจอ..." />;
 }
 
 export type MainMenuTab =
@@ -87,6 +92,9 @@ export function App() {
   );
   const [customers, setCustomers] = useState<Customer[]>(() =>
     electronMode ? [] : repository.getCustomers()
+  );
+  const [masterSuggestions, setMasterSuggestions] = useState<MasterSuggestion[]>(() =>
+    electronMode ? [] : repository.getMasterSuggestions()
   );
   const [documents, setDocuments] = useState<FinancialDocument[]>(() =>
     electronMode ? [] : repository.getDocuments()
@@ -246,6 +254,7 @@ export function App() {
     }
     setSettings(state.settings);
     setCustomers(state.customers);
+    setMasterSuggestions(state.masterSuggestions || []);
     setDocuments(state.documents);
     setPurchaseVatRecords(state.purchaseVatRecords);
     setAuditLogs(state.auditLogs);
@@ -277,6 +286,7 @@ export function App() {
     }
     setSettings(repository.getSettings());
     setCustomers(repository.getCustomers());
+    setMasterSuggestions(repository.getMasterSuggestions());
     setDocuments(repository.getDocuments());
     setPurchaseVatRecords(repository.getPurchaseVatRecords());
     setAuditLogs(repository.getAuditLogs());
@@ -415,46 +425,242 @@ export function App() {
     setActiveTab('HOME');
   };
 
-  const handleSaveCustomer = (
+  const handleSaveCustomer = async (
     cust: Omit<Customer, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
-  ): Customer => {
+  ): Promise<Customer> => {
+    const isEdit = Boolean(cust.id);
     if (electronMode) {
-      const nowIso = new Date().toISOString();
-      const provisionalId = cust.id || `cust-${Date.now()}`;
-      const optimistic: Customer = {
-        ...cust,
-        id: provisionalId,
-        createdAt: nowIso,
-        updatedAt: nowIso
-      };
-      setCustomers((prev) => {
-        const idx = prev.findIndex((c) => c.id === provisionalId);
-        if (idx !== -1) {
-          const copy = [...prev];
-          copy[idx] = optimistic;
-          return copy;
-        }
-        return [optimistic, ...prev];
-      });
-      void createElectronRepository()
-        .saveCustomer({ ...cust, id: provisionalId })
-        .then(() => reloadElectronState())
-        .catch((err) => {
-          showToast({
-            variant: 'error',
-            title: 'บันทึกลูกค้าลง SQLite ไม่สำเร็จ',
-            description: err instanceof Error ? err.message : undefined
-          });
+      try {
+        const saved = await createElectronRepository().saveCustomer(cust);
+        await reloadElectronState();
+        showToast({
+          variant: 'success',
+          title: isEdit ? THAI_FEEDBACK_MESSAGES.EDIT_SUCCESS : THAI_FEEDBACK_MESSAGES.ADD_SUCCESS,
         });
-      return optimistic;
+        return saved;
+      } catch (err) {
+        showToast({
+          variant: 'error',
+          title: THAI_FEEDBACK_MESSAGES.SAVE_FAILED,
+          description: err instanceof Error ? err.message : undefined,
+        });
+        throw err;
+      }
     }
 
-    const saved = repository.saveCustomer(cust);
-    refreshState();
-    return saved;
+    try {
+      const saved = repository.saveCustomer(cust);
+      refreshState();
+      showToast({
+        variant: 'success',
+        title: isEdit ? THAI_FEEDBACK_MESSAGES.EDIT_SUCCESS : THAI_FEEDBACK_MESSAGES.ADD_SUCCESS,
+      });
+      return saved;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: THAI_FEEDBACK_MESSAGES.SAVE_FAILED,
+        description: err instanceof Error ? err.message : undefined,
+      });
+      throw err;
+    }
   };
 
-  const handleSaveDraft = (doc: FinancialDocument): FinancialDocument => {
+  const handleDeleteCustomer = async (
+    customerId: string
+  ): Promise<{ ok: boolean; messageTh: string }> => {
+    try {
+      if (electronMode) {
+        const res = await createElectronRepository().deleteCustomer(customerId);
+        await reloadElectronState();
+        showToast({
+          variant: res.ok ? 'success' : 'error',
+          title: res.ok ? THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS : THAI_FEEDBACK_MESSAGES.DELETE_FAILED,
+        });
+        return res;
+      }
+      const res = repository.deleteCustomer(customerId);
+      refreshState();
+      showToast({
+        variant: res.ok ? 'success' : 'error',
+        title: res.ok ? THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS : THAI_FEEDBACK_MESSAGES.DELETE_FAILED,
+      });
+      return res;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: THAI_FEEDBACK_MESSAGES.DELETE_FAILED,
+        description: err instanceof Error ? err.message : undefined,
+      });
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.DELETE_FAILED };
+    }
+  };
+
+  const handleMergeCustomers = async (
+    primaryId: string,
+    duplicateIds: string[]
+  ): Promise<{ ok: boolean; messageTh: string }> => {
+    try {
+      if (electronMode) {
+        const res = await createElectronRepository().mergeCustomers(primaryId, duplicateIds);
+        await reloadElectronState();
+        showToast({ variant: 'success', title: THAI_FEEDBACK_MESSAGES.MERGE_SUCCESS });
+        return res;
+      }
+      const res = repository.mergeCustomers(primaryId, duplicateIds);
+      refreshState();
+      showToast({ variant: 'success', title: THAI_FEEDBACK_MESSAGES.MERGE_SUCCESS });
+      return res;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: THAI_FEEDBACK_MESSAGES.SAVE_FAILED,
+        description: err instanceof Error ? err.message : undefined,
+      });
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.SAVE_FAILED };
+    }
+  };
+
+  const handleSaveSuggestion = async (
+    input: SaveSuggestionInput
+  ): Promise<SuggestionMutationResult> => {
+    try {
+      if (electronMode) {
+        const res = await createElectronRepository().saveMasterSuggestion(input);
+        if (res.ok) await reloadElectronState();
+        showToast({
+          variant: res.ok ? 'success' : res.duplicateWith ? 'warning' : 'error',
+          title: res.messageTh,
+        });
+        return res;
+      }
+      const res = repository.saveMasterSuggestion(input);
+      if (res.ok) refreshState();
+      showToast({
+        variant: res.ok ? 'success' : res.duplicateWith ? 'warning' : 'error',
+        title: res.messageTh,
+      });
+      return res;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: THAI_FEEDBACK_MESSAGES.SAVE_FAILED,
+        description: err instanceof Error ? err.message : undefined,
+      });
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.SAVE_FAILED };
+    }
+  };
+
+  const handleRenameSuggestion = async (
+    id: string,
+    newValue: string,
+    parentBrand?: string
+  ): Promise<SuggestionMutationResult> => {
+    try {
+      if (electronMode) {
+        const res = await createElectronRepository().renameMasterSuggestion(id, newValue, parentBrand);
+        if (res.ok) await reloadElectronState();
+        showToast({
+          variant: res.ok ? 'success' : res.duplicateWith ? 'warning' : 'error',
+          title: res.messageTh,
+        });
+        return res;
+      }
+      const res = repository.renameMasterSuggestion(id, newValue, parentBrand);
+      if (res.ok) refreshState();
+      showToast({
+        variant: res.ok ? 'success' : res.duplicateWith ? 'warning' : 'error',
+        title: res.messageTh,
+      });
+      return res;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: THAI_FEEDBACK_MESSAGES.SAVE_FAILED,
+        description: err instanceof Error ? err.message : undefined,
+      });
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.SAVE_FAILED };
+    }
+  };
+
+  const handleDeleteSuggestion = async (
+    id: string
+  ): Promise<{ ok: boolean; messageTh: string }> => {
+    try {
+      if (electronMode) {
+        const res = await createElectronRepository().deleteMasterSuggestion(id);
+        await reloadElectronState();
+        showToast({
+          variant: res.ok ? 'success' : 'error',
+          title: res.ok ? THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS : THAI_FEEDBACK_MESSAGES.DELETE_FAILED,
+        });
+        return res;
+      }
+      const res = repository.deleteMasterSuggestion(id);
+      refreshState();
+      showToast({
+        variant: res.ok ? 'success' : 'error',
+        title: res.ok ? THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS : THAI_FEEDBACK_MESSAGES.DELETE_FAILED,
+      });
+      return res;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: THAI_FEEDBACK_MESSAGES.DELETE_FAILED,
+        description: err instanceof Error ? err.message : undefined,
+      });
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.DELETE_FAILED };
+    }
+  };
+
+  const handleMergeSuggestions = async (
+    sourceId: string,
+    targetId: string
+  ): Promise<SuggestionMutationResult> => {
+    try {
+      if (electronMode) {
+        const res = await createElectronRepository().mergeMasterSuggestions(sourceId, targetId);
+        await reloadElectronState();
+        showToast({ variant: res.ok ? 'success' : 'error', title: res.messageTh });
+        return res;
+      }
+      const res = repository.mergeMasterSuggestions(sourceId, targetId);
+      refreshState();
+      showToast({ variant: res.ok ? 'success' : 'error', title: res.messageTh });
+      return res;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: THAI_FEEDBACK_MESSAGES.SAVE_FAILED,
+        description: err instanceof Error ? err.message : undefined,
+      });
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.SAVE_FAILED };
+    }
+  };
+
+  const handleDeleteDraftDocument = async (draftId: string) => {
+    try {
+      if (electronMode) {
+        await createElectronRepository().deleteDraftDocument(draftId);
+        await reloadElectronState();
+      } else {
+        repository.deleteDraftDocument(draftId);
+        refreshState();
+      }
+      showToast({ variant: 'success', title: THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS });
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: THAI_FEEDBACK_MESSAGES.DELETE_FAILED,
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
+
+  const handleSaveDraft = (
+    doc: FinancialDocument,
+    options?: DocumentEditOptions
+  ): FinancialDocument => {
     if (electronMode) {
       const nowIso = new Date().toISOString();
       const draftDoc: FinancialDocument = {
@@ -470,7 +676,7 @@ export function App() {
       };
       setIsIssueFormDirty(false);
       void createElectronRepository()
-        .saveDraftDocument(draftDoc)
+        .saveDraftDocument(draftDoc, options)
         .then(() => reloadElectronState())
         .catch((err) => {
           showToast({
@@ -482,7 +688,7 @@ export function App() {
       return draftDoc;
     }
 
-    const saved = repository.saveDraftDocument(doc);
+    const saved = repository.saveDraftDocument(doc, options);
     refreshState();
     setIsIssueFormDirty(false);
     return saved;
@@ -492,11 +698,12 @@ export function App() {
     payload: Omit<
       FinancialDocument,
       'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'
-    >
+    >,
+    options?: ReplaceDocumentOptions
   ): Promise<FinancialDocument> => {
     if (electronMode) {
       const electronRepo = createElectronRepository();
-      const sqliteCreated = await electronRepo.createDocument(payload);
+      const sqliteCreated = await electronRepo.createDocument(payload, options);
       if (!sqliteCreated || !sqliteCreated.id || !sqliteCreated.documentNumber) {
         throw new Error('ไม่สามารถบันทึกเอกสารลงฐานข้อมูล SQLite ได้');
       }
@@ -508,7 +715,7 @@ export function App() {
       return sqliteCreated;
     }
 
-    const created = repository.issueDocument(payload);
+    const created = repository.issueDocument(payload, options);
     refreshState();
     return created;
   };
@@ -541,7 +748,16 @@ export function App() {
         copyMode: 'ORIGINAL',
         layout: activeLayout
       });
-      return await bridge.printDocument({ htmlContent, printLayout: activeLayout });
+      const printRes = await bridge.printDocument({ htmlContent, printLayout: activeLayout });
+      if (printRes.ok) {
+        void handleRecordDocumentAuditEvent({
+          documentId: doc.id,
+          documentNumber: doc.documentNumber,
+          action: 'PRINT',
+          details: `พิมพ์เอกสาร ${doc.documentNumber} (${activeLayout})`
+        });
+      }
+      return printRes;
     }
 
     // Browser Mode: open preview & ensure dedicated @media print portal mounted cleanly before window.print()
@@ -573,6 +789,12 @@ export function App() {
 
     try {
       window.print();
+      void handleRecordDocumentAuditEvent({
+        documentId: doc.id,
+        documentNumber: doc.documentNumber,
+        action: 'PRINT',
+        details: `พิมพ์เอกสาร ${doc.documentNumber} (${activeLayout})`
+      });
       return { ok: true };
     } catch (err) {
       return {
@@ -606,6 +828,14 @@ export function App() {
           description: result.error
         });
       } else {
+        for (const doc of selectedDocs) {
+          void handleRecordDocumentAuditEvent({
+            documentId: doc.id,
+            documentNumber: doc.documentNumber,
+            action: 'PRINT',
+            details: `พิมพ์แบบกลุ่ม ${selectedDocs.length} เอกสาร (${layout}, ${copyMode})`
+          });
+        }
         showToast({
           variant: 'success',
           title: `ส่งคำสั่งพิมพ์ ${selectedDocs.length} เอกสารเรียบร้อยแล้ว`
@@ -650,6 +880,14 @@ export function App() {
 
     try {
       window.print();
+      for (const doc of selectedDocs) {
+        void handleRecordDocumentAuditEvent({
+          documentId: doc.id,
+          documentNumber: doc.documentNumber,
+          action: 'PRINT',
+          details: `พิมพ์แบบกลุ่ม ${selectedDocs.length} เอกสาร (${layout}, ${copyMode})`
+        });
+      }
       showToast({
         variant: 'success',
         title: `เตรียมพิมพ์ ${selectedDocs.length} เอกสารเรียบร้อยแล้ว`
@@ -663,22 +901,165 @@ export function App() {
     }
   };
 
-  const handleCancelDocument = (docId: string, reason: string) => {
-    if (electronMode) {
-      void createElectronRepository()
-        .cancelDocument(docId, reason)
-        .then(() => reloadElectronState())
-        .catch((err) => {
-          showToast({
-            variant: 'error',
-            title: 'ยกเลิกเอกสารใน SQLite ไม่สำเร็จ',
-            description: err instanceof Error ? err.message : undefined
-          });
-        });
-      return;
+  const handleRecordDocumentAuditEvent = async (input: {
+    documentId: string;
+    documentNumber?: string;
+    action: DocumentAuditAction;
+    reason?: string;
+    details?: string;
+    previousValues?: Record<string, unknown> | null;
+    newValues?: Record<string, unknown> | null;
+    relatedDocumentId?: string;
+  }) => {
+    try {
+      if (electronMode) {
+        await createElectronRepository().recordDocumentAuditEvent(input);
+        await reloadElectronState();
+      } else {
+        repository.recordDocumentAuditEvent(input);
+        refreshState();
+      }
+    } catch {
+      // Non-fatal audit logging failure on print/pdf UI feedback
     }
-    repository.cancelDocument(docId, reason);
-    refreshState();
+  };
+
+  const handleCancelDocument = async (docId: string, reason: string, detail?: string) => {
+    try {
+      if (electronMode) {
+        await createElectronRepository().cancelDocument(docId, reason, detail);
+        await reloadElectronState();
+      } else {
+        repository.cancelDocument(docId, reason, detail);
+        refreshState();
+      }
+      showToast({ variant: 'success', title: 'ยกเลิกเอกสารสำเร็จ' });
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: 'ยกเลิกเอกสารไม่สำเร็จ',
+        description: err instanceof Error ? err.message : undefined
+      });
+    }
+  };
+
+  const handleSoftDeleteDocument = async (docId: string, reason: string) => {
+    try {
+      if (electronMode) {
+        await createElectronRepository().softDeleteDocument(docId, reason);
+        await reloadElectronState();
+      } else {
+        repository.softDeleteDocument(docId, reason);
+        refreshState();
+      }
+      showToast({
+        variant: 'success',
+        title: 'ลบเอกสาร (ซ่อนจากรายการปกติ) สำเร็จ',
+        description: 'สามารถค้นหาและกู้คืนได้ที่ตัวกรองเอกสารที่ลบแล้ว'
+      });
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: 'ลบเอกสารไม่สำเร็จ',
+        description: err instanceof Error ? err.message : undefined
+      });
+    }
+  };
+
+  const handleRestoreDocument = async (docId: string, reason: string) => {
+    try {
+      if (electronMode) {
+        await createElectronRepository().restoreDocument(docId, reason);
+        await reloadElectronState();
+      } else {
+        repository.restoreDocument(docId, reason);
+        refreshState();
+      }
+      showToast({
+        variant: 'success',
+        title: 'กู้คืนเอกสารสำเร็จ',
+        description: 'เอกสารกลับมาแสดงตามสถานะทางภาษีเดิมแล้ว'
+      });
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: 'กู้คืนเอกสารไม่สำเร็จ',
+        description: err instanceof Error ? err.message : undefined
+      });
+    }
+  };
+
+  const handleBulkCancelDocuments = async (
+    docIds: string[],
+    reason: string,
+    detail?: string
+  ): Promise<BulkDocumentActionResult | void> => {
+    try {
+      const res = electronMode
+        ? await createElectronRepository().bulkCancelDocuments(docIds, reason, detail)
+        : repository.bulkCancelDocuments(docIds, reason, detail);
+      if (electronMode) await reloadElectronState();
+      else refreshState();
+      showToast({
+        variant: res.succeededIds.length > 0 ? 'success' : 'warning',
+        title: res.messageTh
+      });
+      return res;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: 'ยกเลิกหลายเอกสารไม่สำเร็จ',
+        description: err instanceof Error ? err.message : undefined
+      });
+    }
+  };
+
+  const handleBulkSoftDeleteDocuments = async (
+    docIds: string[],
+    reason: string
+  ): Promise<BulkDocumentActionResult | void> => {
+    try {
+      const res = electronMode
+        ? await createElectronRepository().bulkSoftDeleteDocuments(docIds, reason)
+        : repository.bulkSoftDeleteDocuments(docIds, reason);
+      if (electronMode) await reloadElectronState();
+      else refreshState();
+      showToast({
+        variant: res.succeededIds.length > 0 ? 'success' : 'warning',
+        title: res.messageTh
+      });
+      return res;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: 'ลบหลายเอกสารไม่สำเร็จ',
+        description: err instanceof Error ? err.message : undefined
+      });
+    }
+  };
+
+  const handleBulkRestoreDocuments = async (
+    docIds: string[],
+    reason: string
+  ): Promise<BulkDocumentActionResult | void> => {
+    try {
+      const res = electronMode
+        ? await createElectronRepository().bulkRestoreDocuments(docIds, reason)
+        : repository.bulkRestoreDocuments(docIds, reason);
+      if (electronMode) await reloadElectronState();
+      else refreshState();
+      showToast({
+        variant: res.succeededIds.length > 0 ? 'success' : 'warning',
+        title: res.messageTh
+      });
+      return res;
+    } catch (err) {
+      showToast({
+        variant: 'error',
+        title: 'กู้คืนหลายเอกสารไม่สำเร็จ',
+        description: err instanceof Error ? err.message : undefined
+      });
+    }
   };
 
   const handleAddPurchaseVat = (
@@ -814,135 +1195,125 @@ export function App() {
     { id: 'SETTINGS', label: 'ตั้งค่า', icon: Settings }
   ];
 
+  const runtimeLabel: 'DEV' | 'Production' = electronMode ? 'Production' : 'DEV';
+  const databaseHealthy = !desktopDbError;
+  const databaseStatusLabel = desktopDbError
+    ? 'SQLite ขัดข้อง'
+    : isElectronLoading
+    ? 'กำลังเชื่อมต่อ SQLite...'
+    : electronMode
+    ? 'ฐานข้อมูล SQLite ปกติ'
+    : 'โหมดตัวอย่าง (Local)';
+
   return (
-    <div
+    <AppShell
       id="minitax-app-shell"
-      className={`min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row font-sans ${
-        previewState ? 'has-active-print-doc' : ''
-      }`}
-    >
-      {/* First-Time 3-Step Setup Wizard */}
-      {!isElectronLoading && !desktopDbError && !settings.firstTimeSetupCompleted && (
-        <Suspense fallback={null}>
-          <FirstTimeSetupWizard
-            initialSettings={settings}
-            onComplete={handleCompleteFirstTimeSetup}
-          />
-        </Suspense>
-      )}
-
-      {/* Shared Toast Notifications */}
-      <ToastNotificationContainer toasts={toasts} onDismiss={dismissToast} />
-
-      {/* Unsaved Changes Exit Guard when leaving ISSUE_BILL */}
-      <UnsavedExitConfirmationDialog
-        open={pendingNavTab !== null}
-        onStay={() => setPendingNavTab(null)}
-        onLeaveWithoutSaving={() => {
-          const target = pendingNavTab;
-          setPendingNavTab(null);
-          setIsIssueFormDirty(false);
-          if (target && target !== 'ISSUE_BILL') {
-            setRelationContext(null);
-          }
-          if (target) {
-            setActiveTab(target);
-          }
-        }}
-      />
-
-      {/* Clean Left Sidebar Navigation (5 Main Menus Only) */}
-      <aside className="w-full md:w-56 bg-white border-b md:border-b-0 md:border-r border-slate-200 shrink-0 flex flex-col justify-between no-print">
-        <div>
-          <div className="p-4 border-b border-slate-200 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white shrink-0">
-              <Store className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-bold text-sm text-slate-900 truncate">
-                {settings.shopName || 'MiniTax Lite'}
-              </div>
-              <div className="text-xs text-slate-500 truncate">
-                โปรแกรมออกใบกำกับภาษี
-              </div>
-            </div>
-          </div>
-
-          <nav className="p-3 space-y-1 flex md:flex-col overflow-x-auto">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelectNavTab(item.id)}
-                  className={`flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap md:w-full ${
-                    isActive
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  <Icon
-                    className={`w-4 h-4 shrink-0 ${
-                      isActive ? 'text-white' : 'text-slate-500'
-                    }`}
-                  />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        <div className="hidden md:block p-4 border-t border-slate-100 text-xs text-slate-400">
-          <div>MiniTax Lite V1.1</div>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {desktopDbError && (
-          <div
-            role="alert"
-            className="mx-4 mt-4 md:mx-6 md:mt-6 p-4 bg-rose-50 border border-rose-300 text-rose-900 rounded-xl flex items-start gap-3 no-print"
-          >
-            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-            <div className="text-sm space-y-1">
-              <div className="font-bold">ไม่สามารถเชื่อมต่อฐานข้อมูล SQLite ของระบบได้</div>
-              <p className="text-xs text-rose-800">
-                {desktopDbError} — ระบบไม่สลับไปใช้ข้อมูลชั่วคราวเพื่อป้องกันข้อมูลร้านค้าสูญหาย กรุณาตรวจสอบสิทธิ์โฟลเดอร์ Data\ หรือเรียกใช้ Check_MiniTax.bat
-              </p>
-            </div>
-          </div>
-        )}
-
-        <main className="flex-1 p-4 md:p-6 overflow-y-auto">
-          {activeTab === 'HOME' && (
-            <DashboardView
-              settings={settings}
-              documents={documents}
-              backupHistory={backupHistory}
-              onNavigateToIssueDoc={() => {
-                setRelationContext(null);
-                setActiveTab('ISSUE_BILL');
-              }}
-              onNavigateToHistory={() => setActiveTab('HISTORY')}
-              onNavigateToReports={() => setActiveTab('REPORTS')}
-              onNavigateToBackupSettings={() => setActiveTab('SETTINGS')}
-              onSelectDocumentForPreview={(doc) => setPreviewState({ documents: [doc] })}
-            />
+      hasActivePrintDoc={Boolean(previewState)}
+      overlays={
+        <>
+          {/* First-Time 3-Step Setup Wizard */}
+          {!isElectronLoading && !desktopDbError && !settings.firstTimeSetupCompleted && (
+            <Suspense fallback={null}>
+              <FirstTimeSetupWizard
+                initialSettings={settings}
+                onComplete={handleCompleteFirstTimeSetup}
+              />
+            </Suspense>
           )}
+
+          {/* Shared Toast Notifications */}
+          <ToastNotificationContainer toasts={toasts} onDismiss={dismissToast} />
+
+          {/* Unsaved Changes Exit Guard when leaving ISSUE_BILL */}
+          <UnsavedExitConfirmationDialog
+            open={pendingNavTab !== null}
+            onStay={() => setPendingNavTab(null)}
+            onLeaveWithoutSaving={() => {
+              const target = pendingNavTab;
+              setPendingNavTab(null);
+              setIsIssueFormDirty(false);
+              if (target && target !== 'ISSUE_BILL') {
+                setRelationContext(null);
+              }
+              if (target) {
+                setActiveTab(target);
+              }
+            }}
+          />
+
+          {/* Print / PDF Preview Modal (Single or Bulk Documents) */}
+          {previewState && (
+            <Suspense fallback={null}>
+              <A4DocumentPreviewModal
+                documents={previewState.documents}
+                settings={settings}
+                initialLayout={previewState.initialLayout}
+                initialCopyMode={previewState.initialCopyMode}
+                onClose={() => setPreviewState(null)}
+                onNotifyToast={showToast}
+              />
+            </Suspense>
+          )}
+        </>
+      }
+      sidebar={
+        <Sidebar
+          shopName={settings.shopName || 'MiniTax Lite'}
+          subtitle="โปรแกรมออกใบกำกับภาษีมือถือ"
+          items={navItems}
+          activeId={activeTab}
+          onSelect={handleSelectNavTab}
+          appVersion={MINITAX_APP_VERSION}
+          runtimeLabel={runtimeLabel}
+          databaseStatusLabel={databaseStatusLabel}
+          databaseHealthy={databaseHealthy}
+        />
+      }
+      banner={
+        desktopDbError ? (
+          <div className="px-4 pt-4 md:px-6 md:pt-5 no-print">
+            <Notification
+              variant="error"
+              title="ไม่สามารถเชื่อมต่อฐานข้อมูล SQLite ของระบบได้"
+              description={`${desktopDbError} — ระบบไม่สลับไปใช้ข้อมูลชั่วคราวเพื่อป้องกันข้อมูลร้านค้าสูญหาย กรุณาตรวจสอบสิทธิ์โฟลเดอร์ Data\\ หรือเรียกใช้ Check_MiniTax.bat`}
+            />
+          </div>
+        ) : undefined
+      }
+    >
+      {activeTab === 'HOME' && (
+        <DashboardView
+          settings={settings}
+          documents={documents}
+          customers={customers}
+          purchaseVatRecords={purchaseVatRecords}
+          backupHistory={backupHistory}
+          onNavigateToIssueDoc={() => {
+            setRelationContext(null);
+            setActiveTab('ISSUE_BILL');
+          }}
+          onNavigateToHistory={() => setActiveTab('HISTORY')}
+          onNavigateToReports={() => setActiveTab('REPORTS')}
+          onNavigateToBackupSettings={() => setActiveTab('SETTINGS')}
+          onSelectDocumentForPreview={(doc) => setPreviewState({ documents: [doc] })}
+        />
+      )}
 
           {activeTab === 'ISSUE_BILL' && (
             <Suspense fallback={<LazyViewFallback />}>
               <DocumentIssuanceView
                 settings={settings}
                 customers={customers}
+                masterSuggestions={masterSuggestions}
                 existingDocuments={documents}
                 initialRelationContext={relationContext}
                 onClearRelationContext={() => setRelationContext(null)}
                 onSaveCustomer={handleSaveCustomer}
+                onDeleteCustomer={handleDeleteCustomer}
+                onSaveSuggestion={handleSaveSuggestion}
+                onRenameSuggestion={handleRenameSuggestion}
+                onDeleteSuggestion={handleDeleteSuggestion}
+                onMergeSuggestions={handleMergeSuggestions}
                 onSaveDraft={handleSaveDraft}
                 onIssueDocument={handleIssueDocument}
                 onVerifyDocumentSaved={handleVerifyDocumentSaved}
@@ -960,11 +1331,26 @@ export function App() {
             <Suspense fallback={<LazyViewFallback />}>
               <DocumentHistoryView
                 documents={documents}
+                auditLogs={auditLogs}
                 settings={settings}
                 onViewDocument={(doc) => setPreviewState({ documents: [doc] })}
                 onBulkPrintDocuments={handleBulkPrintDocuments}
                 onCreateRelatedDocument={handleCreateRelatedDocument}
+                onOpenDraftDocument={(draft) => handleCreateRelatedDocument(draft, 'EDIT_DRAFT')}
+                onEditDocument={(doc) =>
+                  handleCreateRelatedDocument(
+                    doc,
+                    doc.status === 'DRAFT' ? 'EDIT_DRAFT' : 'EDIT_ISSUED_CORRECTION'
+                  )
+                }
+                onDeleteDraftDocument={handleDeleteDraftDocument}
                 onCancelDocument={handleCancelDocument}
+                onSoftDeleteDocument={handleSoftDeleteDocument}
+                onRestoreDocument={handleRestoreDocument}
+                onBulkCancelDocuments={handleBulkCancelDocuments}
+                onBulkSoftDeleteDocuments={handleBulkSoftDeleteDocuments}
+                onBulkRestoreDocuments={handleBulkRestoreDocuments}
+                onRecordAuditEvent={handleRecordDocumentAuditEvent}
                 onNotifyToast={showToast}
               />
             </Suspense>
@@ -988,12 +1374,20 @@ export function App() {
                 settings={settings}
                 documents={documents}
                 customers={customers}
+                masterSuggestions={masterSuggestions}
                 purchaseVatRecords={purchaseVatRecords}
                 auditLogs={auditLogs}
                 backupHistory={backupHistory}
                 updateHistory={updateHistory}
                 rollbackCandidates={rollbackCandidates}
                 healthReport={healthReport}
+                onSaveCustomer={handleSaveCustomer}
+                onDeleteCustomer={handleDeleteCustomer}
+                onMergeCustomers={handleMergeCustomers}
+                onSaveSuggestion={handleSaveSuggestion}
+                onRenameSuggestion={handleRenameSuggestion}
+                onDeleteSuggestion={handleDeleteSuggestion}
+                onMergeSuggestions={handleMergeSuggestions}
                 onSaveSettings={handleSaveSettings}
                 onBackupNow={handleBackupNow}
                 onRestoreBackupJson={handleRestoreBackupJson}
@@ -1028,23 +1422,7 @@ export function App() {
               />
             </Suspense>
           )}
-        </main>
-      </div>
-
-      {/* Print / PDF Preview Modal (Single or Bulk Documents) */}
-      {previewState && (
-        <Suspense fallback={null}>
-          <A4DocumentPreviewModal
-            documents={previewState.documents}
-            settings={settings}
-            initialLayout={previewState.initialLayout}
-            initialCopyMode={previewState.initialCopyMode}
-            onClose={() => setPreviewState(null)}
-            onNotifyToast={showToast}
-          />
-        </Suspense>
-      )}
-    </div>
+        </AppShell>
   );
 }
 

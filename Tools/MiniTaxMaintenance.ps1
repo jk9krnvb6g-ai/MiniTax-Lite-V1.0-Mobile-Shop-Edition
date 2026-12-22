@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    MiniTax Lite V1.1 (SAM-DEV V1.3 Desktop Adaptation) — Shared Windows Maintenance Engine
+    MiniTax Lite V2.0 (SAM-DEV V1.3 Desktop Adaptation) — Shared Windows Maintenance Engine
 .DESCRIPTION
     Single shared maintenance script invoked by all 7 MiniTax *.bat launchers.
     Works offline on Windows without Administrator privileges or Node.js/Git requirements.
@@ -61,7 +61,7 @@ function Write-Log {
 function Write-ThaiBanner {
     param([string]$Title)
     Write-Host "============================================================" -ForegroundColor Cyan
-    Write-Host "  MiniTax Lite V1.1 - SAM-DEV V1.3 Maintenance Kit" -ForegroundColor Cyan
+    Write-Host "  MiniTax Lite V2.0 - SAM-DEV V1.3 Maintenance Kit" -ForegroundColor Cyan
     Write-Host "  $Title" -ForegroundColor White
     Write-Host "  ตำแหน่งโปรแกรม: $RootPath" -ForegroundColor Gray
     Write-Host "============================================================" -ForegroundColor Cyan
@@ -143,8 +143,8 @@ function Ensure-PortableStructure {
     if (-not (Test-Path -LiteralPath $ConfigFile)) {
         $defaultConfig = @{
             appName = "MiniTax Lite"
-            version = "1.1.0"
-            schemaVersion = 2
+            version = "2.0.0"
+            schemaVersion = 4
             edition = "Simple Mobile Shop Edition - SAM-DEV V1.3 Desktop"
             databasePath = "Data/minitax.db"
             backupPath = "Backup"
@@ -291,7 +291,7 @@ function New-PortableBackupZip {
         $manifestObj = @{
             backupFormatVersion = "1.3"
             applicationIdentifier = "com.minitax.lite.mobileshop"
-            applicationVersion = "1.1.0"
+            applicationVersion = "2.0.0"
             triggerType = $TriggerTag
             createdAt = (Get-Date).ToString("o")
             files = $manifestFiles
@@ -321,7 +321,7 @@ function New-PortableBackupZip {
 try {
     switch ($Action) {
         "Install" {
-            Write-ThaiBanner -Title "ติดตั้งและเตรียมโครงสร้างโฟลเดอร์ MiniTax V1.1 (แบบพกพา)"
+            Write-ThaiBanner -Title "ติดตั้งและเตรียมโครงสร้างโฟลเดอร์ MiniTax V2.0 (แบบพกพา)"
 
             if (-not (Test-ValidPortableExe -ExePath $ExeFile)) {
                 $missingExeMsg = "ไม่พบ MiniTax.exe กรุณาดาวน์โหลด Windows Portable Release ไม่ใช่ Source Code ZIP"
@@ -374,19 +374,19 @@ try {
                 Write-Log -Level "ERROR" -Message $missingAsar
                 exit 1
             }
-            Write-Host "[ผ่าน] ตรวจสอบ MiniTax.exe (${exeMb} MB) [โหมด: $($distInfo.LabelTh)] และไฟล์ระบบ V1.1 ครบถ้วน" -ForegroundColor Green
+            Write-Host "[ผ่าน] ตรวจสอบ MiniTax.exe (${exeMb} MB) [โหมด: $($distInfo.LabelTh)] และไฟล์ระบบ V2.0 ครบถ้วน" -ForegroundColor Green
             Write-Host "[สำเร็จ] เตรียมโฟลเดอร์ Data, Documents, Attachments, Backup, Reports, Assets, System, Tools เรียบร้อย" -ForegroundColor Green
             if (Test-Path -LiteralPath $DbFile) {
                 Write-Host "[ปกป้องข้อมูล] พบฐานข้อมูลเดิม Data\minitax.db — ระบบรักษาข้อมูลเดิมไว้ครบถ้วน" -ForegroundColor Green
             } else {
                 Write-Host "[พร้อมใช้งาน] ระบบจะสร้างฐานข้อมูล minitax.db อัตโนมัติเมื่อเปิด MiniTax.exe ครั้งแรก" -ForegroundColor Yellow
             }
-            Write-Log -Level "INFO" -Message "ติดตั้ง/เตรียมโครงสร้างโฟลเดอร์ MiniTax V1.1 ($($distInfo.LabelTh)) สำเร็จโดยไม่ทับข้อมูลเดิม"
+            Write-Log -Level "INFO" -Message "ติดตั้ง/เตรียมโครงสร้างโฟลเดอร์ MiniTax V2.0 ($($distInfo.LabelTh)) สำเร็จโดยไม่ทับข้อมูลเดิม"
             exit 0
         }
 
         "Check" {
-            Write-ThaiBanner -Title "ตรวจสอบสุขภาพและความพร้อมระบบ MiniTax V1.1"
+            Write-ThaiBanner -Title "ตรวจสอบสุขภาพและความพร้อมระบบ MiniTax V2.0"
             $criticalCount = 0
             $warnCount = 0
             $distInfo = Get-MiniTaxDistributionInfo

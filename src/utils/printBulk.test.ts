@@ -144,8 +144,8 @@ function makeDoc(index: number, itemCount = 1, contractNumber?: string): Financi
   };
 }
 
-test('1. Version is 1.1.0 and selectable print options contain ONLY the 5 A4 Portrait layouts', () => {
-  assert.equal(MINITAX_APP_VERSION, '1.1.0');
+test('1. Version is 2.0.0 and selectable print options contain ONLY the 5 A4 Portrait layouts', () => {
+  assert.equal(MINITAX_APP_VERSION, '2.0.0');
   assert.equal(PRINT_LAYOUT_OPTIONS.length, 5);
   for (const opt of PRINT_LAYOUT_OPTIONS) {
     assert.equal(opt.pageSize, 'A4');
@@ -271,7 +271,7 @@ test('5. Combined Bulk PDF & ZIP Archive generation for 1, 3, 10, and 100 docs +
   const pdfText = new TextDecoder('ascii').decode(combined.bytes);
   assert.ok(pdfText.startsWith('%PDF-1.4'));
   assert.ok(pdfText.includes('/Count 50'));
-  assert.ok(pdfText.includes('/Producer (MiniTax Lite V1.1)'));
+  assert.ok(pdfText.includes('/Producer (MiniTax Lite V2.0)'));
   assert.ok(pdfText.includes('TR-2569-000001'));
   assert.ok(pdfText.includes('TR-2569-000100'));
 

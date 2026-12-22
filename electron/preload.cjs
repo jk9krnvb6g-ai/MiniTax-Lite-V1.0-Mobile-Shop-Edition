@@ -1,5 +1,5 @@
 /**
- * MiniTax Lite V1.1 — Electron ContextBridge Preload Script (SAM-DEV V1.3 Desktop Edition)
+ * MiniTax Lite V2.0 — Electron ContextBridge Preload Script (SAM-DEV V1.3 Desktop Edition)
  * Exposes safe IPC methods for SQLite storage, PDF archiving, Backup/Restore, Health Diagnostics, Update verification & App Restart.
  */
 
@@ -15,12 +15,36 @@ contextBridge.exposeInMainWorld('minitaxElectronAPI', {
   runBackgroundMaintenance: () => ipcRenderer.invoke('minitax:run-background-maintenance'),
   saveSettings: (settings) => ipcRenderer.invoke('minitax:save-settings', settings),
   saveCustomer: (customer) => ipcRenderer.invoke('minitax:save-customer', customer),
-  saveDraftDocument: (doc) => ipcRenderer.invoke('minitax:save-draft-document', doc),
-  createDocument: (payload, status) =>
-    ipcRenderer.invoke('minitax:create-document', { payload, status }),
+  deleteCustomer: (customerId) => ipcRenderer.invoke('minitax:delete-customer', customerId),
+  mergeCustomers: (primaryCustomerId, duplicateCustomerIds) =>
+    ipcRenderer.invoke('minitax:merge-customers', { primaryCustomerId, duplicateCustomerIds }),
+  getMasterSuggestions: (category) => ipcRenderer.invoke('minitax:get-master-suggestions', category),
+  saveMasterSuggestion: (input) => ipcRenderer.invoke('minitax:save-master-suggestion', input),
+  renameMasterSuggestion: (id, newValue, parentBrand) =>
+    ipcRenderer.invoke('minitax:rename-master-suggestion', { id, newValue, parentBrand }),
+  deleteMasterSuggestion: (id) => ipcRenderer.invoke('minitax:delete-master-suggestion', id),
+  mergeMasterSuggestions: (sourceId, targetId) =>
+    ipcRenderer.invoke('minitax:merge-master-suggestions', { sourceId, targetId }),
+  saveDraftDocument: (doc, options) =>
+    ipcRenderer.invoke('minitax:save-draft-document', { doc, options }),
+  deleteDraftDocument: (docId) => ipcRenderer.invoke('minitax:delete-draft-document', docId),
+  createDocument: (payload, status, options) =>
+    ipcRenderer.invoke('minitax:create-document', { payload, status, options }),
   verifyDocument: (docId) => ipcRenderer.invoke('minitax:verify-document', docId),
-  cancelDocument: (docId, reason) =>
-    ipcRenderer.invoke('minitax:cancel-document', { docId, reason }),
+  cancelDocument: (docId, reason, detail) =>
+    ipcRenderer.invoke('minitax:cancel-document', { docId, reason, detail }),
+  softDeleteDocument: (docId, reason) =>
+    ipcRenderer.invoke('minitax:soft-delete-document', { docId, reason }),
+  restoreDocument: (docId, reason) =>
+    ipcRenderer.invoke('minitax:restore-document', { docId, reason }),
+  bulkCancelDocuments: (docIds, reason, detail) =>
+    ipcRenderer.invoke('minitax:bulk-cancel-documents', { docIds, reason, detail }),
+  bulkSoftDeleteDocuments: (docIds, reason) =>
+    ipcRenderer.invoke('minitax:bulk-soft-delete-documents', { docIds, reason }),
+  bulkRestoreDocuments: (docIds, reason) =>
+    ipcRenderer.invoke('minitax:bulk-restore-documents', { docIds, reason }),
+  recordDocumentAuditEvent: (input) =>
+    ipcRenderer.invoke('minitax:record-document-audit-event', input),
   savePurchaseVatRecord: (record) =>
     ipcRenderer.invoke('minitax:save-purchase-vat', record),
   runIntegrityCheck: () => ipcRenderer.invoke('minitax:run-integrity-check'),

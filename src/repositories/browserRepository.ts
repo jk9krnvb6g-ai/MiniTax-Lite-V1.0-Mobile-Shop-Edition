@@ -2,18 +2,40 @@ import {
   AuditLogRecord,
   BackupHistoryItem,
   BackupManifest,
+  BulkDocumentActionResult,
   Customer,
   DatabaseProfileInfo,
+  DocumentAuditAction,
+  DocumentEditOptions,
   DocumentType,
   FinancialDocument,
   IMiniTaxRepository,
+  MasterSuggestion,
+  MasterSuggestionCategory,
   PurchaseVatRecord,
+  ReplaceDocumentOptions,
   RollbackCandidate,
+  SaveSuggestionInput,
   SequenceRecord,
   ShopSettings,
+  SuggestionMutationResult,
   SystemHealthReport,
   UpdateHistoryItem,
 } from '../types/minitax';
+import {
+  DEFAULT_LOCAL_OPERATOR,
+  extractComparableDocumentSummary,
+} from '../utils/documentAudit';
+import {
+  buildSeedSuggestions,
+  cleanSuggestionValue,
+  INITIAL_BRAND_SEEDS,
+  INITIAL_RAM_SEEDS,
+  INITIAL_STORAGE_SEEDS,
+  MASTER_SEED_FLAGS,
+  normalizeSuggestionValue,
+  THAI_FEEDBACK_MESSAGES,
+} from '../utils/masterData';
 import {
   bahtToSatang,
   calculateDocumentTotals,
@@ -809,8 +831,21 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
     action: string,
     entityType: AuditLogRecord['entityType'],
     entityId: string,
-    details: string
-  ) {
+    details: string,
+    extra?: Partial<
+      Pick<
+        AuditLogRecord,
+        | 'documentId'
+        | 'documentNumber'
+        | 'operatorInfo'
+        | 'reason'
+        | 'previousValues'
+        | 'newValues'
+        | 'relatedDocumentId'
+        | 'applicationVersion'
+      >
+    >
+  ): AuditLogRecord {
     const logs = this.getAuditLogs();
     const record: AuditLogRecord = {
       id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -819,8 +854,17 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
       entityId,
       timestamp: new Date().toISOString(),
       details,
+      documentId: extra?.documentId,
+      documentNumber: extra?.documentNumber,
+      operatorInfo: extra?.operatorInfo || DEFAULT_LOCAL_OPERATOR,
+      reason: extra?.reason,
+      previousValues: extra?.previousValues ?? null,
+      newValues: extra?.newValues ?? null,
+      relatedDocumentId: extra?.relatedDocumentId,
+      applicationVersion: extra?.applicationVersion || MINITAX_APP_VERSION,
     };
-    localStorage.setItem(this.key('AUDIT_LOGS'), JSON.stringify([record, ...logs].slice(0, 500)));
+    localStorage.setItem(this.key('AUDIT_LOGS'), JSON.stringify([record, ...logs].slice(0, 1000)));
+    return record;
   }
 
   getSettings(): ShopSettings {
@@ -959,6 +1003,366 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
     return created;
   }
 
+  deleteCustomer(customerId: string): { ok: boolean; deletedId: string; messageTh: string } {
+    const cleanId = String(customerId || '').trim();
+    if (!cleanId) {
+      return { ok: false, deletedId: '', messageTh: THAI_FEEDBACK_MESSAGES.DELETE_FAILED };
+    }
+    const customers = this.getCustomers();
+    const next = customers.filter((c) => c.id !== cleanId);
+    if (next.length === customers.length) {
+      throw new Error('ไม่พบข้อมูลลูกค้าที่ต้องการลบ');
+    }
+    localStorage.setItem(this.key('CUSTOMERS'), JSON.stringify(next));
+    // Never delete or modify historical financial documents/snapshots!
+    this.logAudit('HARD_DELETE_CUSTOMER', 'CUSTOMER', cleanId, `ลบข้อมูลลูกค้าถาวร (ID: ${cleanId})`);
+    return { ok: true, deletedId: cleanId, messageTh: THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS };
+  }
+
+  mergeCustomers(
+    primaryCustomerId: string,
+    duplicateCustomerIds: string[]
+  ): { ok: boolean; primaryCustomer: Customer; deletedIds: string[]; messageTh: string } {
+    const primaryId = String(primaryCustomerId || '').trim();
+    const dupSet = new Set(
+      (duplicateCustomerIds || []).map((x) => String(x || '').trim()).filter((x) => x && x !== primaryId)
+    );
+    const customers = this.getCustomers();
+    const primary = customers.find((c) => c.id === primaryId);
+    if (!primary || dupSet.size === 0) {
+      throw new Error('กรุณาเลือกลูกค้าหลักและลูกค้าซ้ำที่ต้องการรวม');
+    }
+    const deletedIds = customers.filter((c) => dupSet.has(c.id)).map((c) => c.id);
+    const remaining = customers.filter((c) => !dupSet.has(c.id));
+    localStorage.setItem(this.key('CUSTOMERS'), JSON.stringify(remaining));
+
+    // Only update DRAFT document buyerSnapshot.customerId; preserve ISSUED/CANCELLED/REPLACED snapshots
+    const docs = this.getDocuments();
+    let draftChanged = false;
+    const updatedDocs = docs.map((d) => {
+      if (d.status === 'DRAFT' && d.buyerSnapshot?.customerId && dupSet.has(d.buyerSnapshot.customerId)) {
+        draftChanged = true;
+        return {
+          ...d,
+          buyerSnapshot: { ...d.buyerSnapshot, customerId: primaryId },
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      return d;
+    });
+    if (draftChanged) {
+      localStorage.setItem(this.key('DOCUMENTS'), JSON.stringify(updatedDocs));
+    }
+
+    this.logAudit(
+      'MERGE_CUSTOMERS',
+      'CUSTOMER',
+      primaryId,
+      `รวมข้อมูลลูกค้าซ้ำ ${deletedIds.length} รายการเข้าสู่รายการหลัก (ID: ${primaryId})`
+    );
+    return {
+      ok: true,
+      primaryCustomer: primary,
+      deletedIds,
+      messageTh: THAI_FEEDBACK_MESSAGES.MERGE_SUCCESS,
+    };
+  }
+
+  private getAppFlags(profileId = this.activeProfileId): Record<string, string> {
+    const raw = localStorage.getItem(this.key('APP_FLAGS', profileId));
+    if (!raw) return {};
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+
+  private setAppFlags(flags: Record<string, string>, profileId = this.activeProfileId): void {
+    localStorage.setItem(this.key('APP_FLAGS', profileId), JSON.stringify(flags));
+  }
+
+  private ensureMasterSuggestionsSeeded(): MasterSuggestion[] {
+    const raw = localStorage.getItem(this.key('MASTER_SUGGESTIONS'));
+    let list: MasterSuggestion[] = [];
+    if (raw) {
+      try {
+        list = JSON.parse(raw);
+      } catch {
+        list = [];
+      }
+    }
+    const flags = this.getAppFlags();
+    const needsBrands = flags[MASTER_SEED_FLAGS.BRANDS] !== '1';
+    const needsRam = flags[MASTER_SEED_FLAGS.RAM] !== '1';
+    const needsStorage = flags[MASTER_SEED_FLAGS.STORAGE] !== '1';
+
+    if (needsBrands || needsRam || needsStorage) {
+      const nowIso = new Date().toISOString();
+      const seeds = buildSeedSuggestions(nowIso);
+      const existingKeys = new Set(
+        list.map((s) => `${s.category}::${normalizeSuggestionValue(s.parentBrand)}::${normalizeSuggestionValue(s.value)}`)
+      );
+      const allowedCats = new Set<MasterSuggestionCategory>();
+      if (needsBrands && INITIAL_BRAND_SEEDS.length > 0) allowedCats.add('BRAND');
+      if (needsRam && INITIAL_RAM_SEEDS.length > 0) allowedCats.add('RAM');
+      if (needsStorage && INITIAL_STORAGE_SEEDS.length > 0) allowedCats.add('STORAGE');
+
+      for (const s of seeds) {
+        if (!allowedCats.has(s.category)) continue;
+        const key = `${s.category}::${normalizeSuggestionValue(s.parentBrand)}::${normalizeSuggestionValue(s.value)}`;
+        if (!existingKeys.has(key)) {
+          list.push(s);
+          existingKeys.add(key);
+        }
+      }
+      if (needsBrands) flags[MASTER_SEED_FLAGS.BRANDS] = '1';
+      if (needsRam) flags[MASTER_SEED_FLAGS.RAM] = '1';
+      if (needsStorage) flags[MASTER_SEED_FLAGS.STORAGE] = '1';
+
+      localStorage.setItem(this.key('MASTER_SUGGESTIONS'), JSON.stringify(list));
+      this.setAppFlags(flags);
+    }
+
+    return list;
+  }
+
+  getMasterSuggestions(category?: MasterSuggestionCategory): MasterSuggestion[] {
+    const all = this.ensureMasterSuggestionsSeeded();
+    const filtered = category ? all.filter((s) => s.category === category) : all;
+    return [...filtered].sort((a, b) => {
+      if (b.usageCount !== a.usageCount) return b.usageCount - a.usageCount;
+      const la = a.lastUsedAt || '';
+      const lb = b.lastUsedAt || '';
+      if (la !== lb) return lb.localeCompare(la);
+      return a.value.localeCompare(b.value, 'th');
+    });
+  }
+
+  saveMasterSuggestion(input: SaveSuggestionInput): SuggestionMutationResult {
+    const value = cleanSuggestionValue(input.value);
+    const normVal = normalizeSuggestionValue(value);
+    if (!normVal) {
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.SAVE_FAILED };
+    }
+    const parentBrand = input.category === 'MODEL' ? cleanSuggestionValue(input.parentBrand) : '';
+    const normParent = input.category === 'MODEL' ? normalizeSuggestionValue(parentBrand) : '';
+    const list = this.ensureMasterSuggestionsSeeded();
+    const collision = list.find(
+      (s) =>
+        s.category === input.category &&
+        normalizeSuggestionValue(s.parentBrand) === normParent &&
+        normalizeSuggestionValue(s.value) === normVal &&
+        (!input.id || s.id !== input.id)
+    );
+    if (collision) {
+      return {
+        ok: false,
+        duplicateWith: collision,
+        messageTh: THAI_FEEDBACK_MESSAGES.DUPLICATE_FOUND,
+      };
+    }
+    const nowIso = new Date().toISOString();
+    const existingIdx = input.id ? list.findIndex((s) => s.id === input.id) : -1;
+    let saved: MasterSuggestion;
+    if (existingIdx !== -1) {
+      saved = {
+        ...list[existingIdx],
+        value,
+        normalizedValue: normVal,
+        parentBrand,
+        normalizedParentBrand: normParent,
+        defaultCategory: input.defaultCategory ?? list[existingIdx].defaultCategory,
+        defaultUnitPriceSatang: input.defaultUnitPriceSatang ?? list[existingIdx].defaultUnitPriceSatang,
+        updatedAt: nowIso,
+      };
+      list[existingIdx] = saved;
+    } else {
+      saved = {
+        id: input.id || `sug-${input.category.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        category: input.category,
+        value,
+        normalizedValue: normVal,
+        parentBrand,
+        normalizedParentBrand: normParent,
+        defaultCategory: input.defaultCategory,
+        defaultUnitPriceSatang: input.defaultUnitPriceSatang,
+        usageCount: 0,
+        lastUsedAt: undefined,
+        isSeed: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      list.push(saved);
+    }
+    localStorage.setItem(this.key('MASTER_SUGGESTIONS'), JSON.stringify(list));
+    this.logAudit(
+      existingIdx !== -1 ? 'UPDATE_SUGGESTION' : 'CREATE_SUGGESTION',
+      'MASTER_DATA',
+      saved.id,
+      `${existingIdx !== -1 ? 'แก้ไข' : 'เพิ่ม'}ข้อมูลแนะนำ (${saved.category}): ${saved.value}`
+    );
+    return {
+      ok: true,
+      suggestion: saved,
+      messageTh: existingIdx !== -1 ? THAI_FEEDBACK_MESSAGES.EDIT_SUCCESS : THAI_FEEDBACK_MESSAGES.ADD_SUCCESS,
+    };
+  }
+
+  renameMasterSuggestion(id: string, newValue: string, parentBrandOverride?: string): SuggestionMutationResult {
+    const list = this.ensureMasterSuggestionsSeeded();
+    const idx = list.findIndex((s) => s.id === id);
+    if (idx === -1) {
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.SAVE_FAILED };
+    }
+    const existing = list[idx];
+    const value = cleanSuggestionValue(newValue);
+    const normVal = normalizeSuggestionValue(value);
+    if (!normVal) {
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.SAVE_FAILED };
+    }
+    const parentBrand =
+      existing.category === 'MODEL'
+        ? cleanSuggestionValue(parentBrandOverride !== undefined ? parentBrandOverride : existing.parentBrand)
+        : '';
+    const normParent = existing.category === 'MODEL' ? normalizeSuggestionValue(parentBrand) : '';
+    const collision = list.find(
+      (s) =>
+        s.id !== id &&
+        s.category === existing.category &&
+        normalizeSuggestionValue(s.parentBrand) === normParent &&
+        normalizeSuggestionValue(s.value) === normVal
+    );
+    if (collision) {
+      return {
+        ok: false,
+        duplicateWith: collision,
+        messageTh: THAI_FEEDBACK_MESSAGES.DUPLICATE_FOUND,
+      };
+    }
+    const updated: MasterSuggestion = {
+      ...existing,
+      value,
+      normalizedValue: normVal,
+      parentBrand,
+      normalizedParentBrand: normParent,
+      updatedAt: new Date().toISOString(),
+    };
+    list[idx] = updated;
+    localStorage.setItem(this.key('MASTER_SUGGESTIONS'), JSON.stringify(list));
+    this.logAudit('RENAME_SUGGESTION', 'MASTER_DATA', id, `แก้ไขชื่อรายการแนะนำ (${existing.category}): ${value}`);
+    return {
+      ok: true,
+      suggestion: updated,
+      messageTh: THAI_FEEDBACK_MESSAGES.EDIT_SUCCESS,
+    };
+  }
+
+  deleteMasterSuggestion(id: string): { ok: boolean; deletedId: string; messageTh: string } {
+    const list = this.ensureMasterSuggestionsSeeded();
+    const target = list.find((s) => s.id === id);
+    if (!target) {
+      throw new Error('ไม่พบรายการที่ต้องการลบ');
+    }
+    const next = list.filter((s) => s.id !== id);
+    localStorage.setItem(this.key('MASTER_SUGGESTIONS'), JSON.stringify(next));
+    this.logAudit('HARD_DELETE_SUGGESTION', 'MASTER_DATA', id, `ลบข้อมูลแนะนำถาวร (${target.category})`);
+    return { ok: true, deletedId: id, messageTh: THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS };
+  }
+
+  mergeMasterSuggestions(sourceId: string, targetId: string): SuggestionMutationResult {
+    if (!sourceId || !targetId || sourceId === targetId) {
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.SAVE_FAILED };
+    }
+    const list = this.ensureMasterSuggestionsSeeded();
+    const src = list.find((s) => s.id === sourceId);
+    const tgtIdx = list.findIndex((s) => s.id === targetId);
+    if (!src || tgtIdx === -1 || src.category !== list[tgtIdx].category) {
+      return { ok: false, messageTh: THAI_FEEDBACK_MESSAGES.SAVE_FAILED };
+    }
+    const tgt = list[tgtIdx];
+    const nowIso = new Date().toISOString();
+    const merged: MasterSuggestion = {
+      ...tgt,
+      usageCount: (tgt.usageCount || 0) + (src.usageCount || 0),
+      lastUsedAt: [src.lastUsedAt, tgt.lastUsedAt].filter(Boolean).sort().pop(),
+      updatedAt: nowIso,
+    };
+    list[tgtIdx] = merged;
+    const next = list.filter((s) => s.id !== sourceId);
+    localStorage.setItem(this.key('MASTER_SUGGESTIONS'), JSON.stringify(next));
+    this.logAudit('MERGE_SUGGESTIONS', 'MASTER_DATA', targetId, `รวมข้อมูลแนะนำซ้ำ (${tgt.category})`);
+    return { ok: true, suggestion: merged, messageTh: THAI_FEEDBACK_MESSAGES.MERGE_SUCCESS };
+  }
+
+  private learnFromIssuedItems(items: FinancialDocument['items'], nowIso: string): void {
+    const list = this.ensureMasterSuggestionsSeeded();
+    let changed = false;
+    const upsert = (
+      category: MasterSuggestionCategory,
+      rawValue: string | undefined,
+      opts?: { parentBrand?: string; defaultCategory?: MasterSuggestion['defaultCategory']; defaultUnitPriceSatang?: number }
+    ) => {
+      const value = cleanSuggestionValue(rawValue);
+      const normVal = normalizeSuggestionValue(value);
+      if (!normVal) return;
+      const parentBrand = category === 'MODEL' ? cleanSuggestionValue(opts?.parentBrand) : '';
+      const normParent = category === 'MODEL' ? normalizeSuggestionValue(parentBrand) : '';
+      const existing = list.find(
+        (s) =>
+          s.category === category &&
+          normalizeSuggestionValue(s.parentBrand) === normParent &&
+          normalizeSuggestionValue(s.value) === normVal
+      );
+      if (existing) {
+        existing.usageCount = (existing.usageCount || 0) + 1;
+        existing.lastUsedAt = nowIso;
+        if (opts?.defaultCategory) existing.defaultCategory = opts.defaultCategory;
+        if (opts?.defaultUnitPriceSatang != null) existing.defaultUnitPriceSatang = opts.defaultUnitPriceSatang;
+        existing.updatedAt = nowIso;
+      } else {
+        list.push({
+          id: `sug-${category.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          category,
+          value,
+          normalizedValue: normVal,
+          parentBrand,
+          normalizedParentBrand: normParent,
+          defaultCategory: opts?.defaultCategory,
+          defaultUnitPriceSatang: opts?.defaultUnitPriceSatang,
+          usageCount: 1,
+          lastUsedAt: nowIso,
+          isSeed: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+      changed = true;
+    };
+
+    for (const item of items || []) {
+      if (item.description) {
+        upsert('PRODUCT_NAME', item.description, {
+          defaultCategory: item.category,
+          defaultUnitPriceSatang: item.unitPriceSatang,
+        });
+      }
+      for (const dev of item.devices || []) {
+        // Strictly exclude IMEI 1, IMEI 2, and Serial Number!
+        if (dev.brand) upsert('BRAND', dev.brand);
+        if (dev.model) upsert('MODEL', dev.model, { parentBrand: dev.brand || '' });
+        if (dev.ram) upsert('RAM', dev.ram);
+        if (dev.storageCapacity) upsert('STORAGE', dev.storageCapacity);
+        if (dev.color) upsert('COLOR', dev.color);
+        if (dev.warrantyPeriod) upsert('WARRANTY', dev.warrantyPeriod);
+      }
+    }
+
+    if (changed) {
+      localStorage.setItem(this.key('MASTER_SUGGESTIONS'), JSON.stringify(list));
+    }
+  }
+
   getDocuments(): FinancialDocument[] {
     const raw = localStorage.getItem(this.key('DOCUMENTS'));
     if (!raw) return [];
@@ -969,43 +1373,87 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
     }
   }
 
-  saveDraftDocument(doc: FinancialDocument): FinancialDocument {
+  saveDraftDocument(doc: FinancialDocument, options?: DocumentEditOptions): FinancialDocument {
     const docs = this.getDocuments();
     const now = new Date().toISOString();
+    const docId = doc.id || `draft-${Date.now()}`;
+    const existingIdx = docs.findIndex((d) => d.id === docId);
+    const existingDoc = existingIdx !== -1 ? docs[existingIdx] : null;
+    if (existingDoc && existingDoc.status !== 'DRAFT') {
+      throw new Error(
+        'ไม่อนุญาตให้แก้ไขเอกสารที่ออกเลขที่ทางการแล้วโดยตรง กรุณาใช้กระบวนการออกเอกสารทดแทน ใบลดหนี้ หรือใบเพิ่มหนี้'
+      );
+    }
     const normalizedContract =
       typeof doc.contractNumber === 'string' && doc.contractNumber.trim() !== ''
         ? doc.contractNumber.trim()
         : null;
     const draftNumber =
-      doc.documentNumber && doc.documentNumber.startsWith('DRAFT-')
+      existingDoc && existingDoc.documentNumber.startsWith('DRAFT-')
+        ? existingDoc.documentNumber
+        : doc.documentNumber && doc.documentNumber.startsWith('DRAFT-')
         ? doc.documentNumber
         : `DRAFT-${Date.now().toString().slice(-6)}`;
     const draftDoc: FinancialDocument = {
       ...doc,
-      id: doc.id || `draft-${Date.now()}`,
+      id: docId,
       documentNumber: draftNumber,
       contractNumber: normalizedContract,
       status: 'DRAFT',
+      isDeleted: Boolean(existingDoc?.isDeleted),
       updatedAt: now,
-      createdAt: doc.createdAt || now,
+      createdAt: existingDoc?.createdAt || doc.createdAt || now,
     };
 
-    const existingIdx = docs.findIndex((d) => d.id === draftDoc.id);
     if (existingIdx !== -1) {
       docs[existingIdx] = draftDoc;
     } else {
       docs.unshift(draftDoc);
     }
     localStorage.setItem(this.key('DOCUMENTS'), JSON.stringify(docs));
-    this.logAudit('SAVE_DRAFT', 'DOCUMENT', draftDoc.id, `บันทึกฉบับร่าง ${draftDoc.documentNumber}`);
+    const editReason = String(options?.editReason || '').trim();
+    this.logAudit(
+      existingDoc ? 'EDIT' : 'CREATE',
+      'DOCUMENT',
+      draftDoc.id,
+      existingDoc
+        ? `แก้ไขฉบับร่าง ${draftDoc.documentNumber}${editReason ? ` เหตุผล: ${editReason}` : ''}`
+        : `สร้างฉบับร่าง ${draftDoc.documentNumber}`,
+      {
+        documentId: draftDoc.id,
+        documentNumber: draftDoc.documentNumber,
+        reason: editReason || (existingDoc ? 'แก้ไขฉบับร่าง' : 'สร้างฉบับร่าง'),
+        previousValues: existingDoc
+          ? { status: existingDoc.status, ...extractComparableDocumentSummary(existingDoc) }
+          : null,
+        newValues: { status: 'DRAFT', ...extractComparableDocumentSummary(draftDoc) },
+      }
+    );
     return draftDoc;
+  }
+
+  deleteDraftDocument(documentId: string): { ok: boolean; deletedId: string; messageTh: string } {
+    const cleanId = String(documentId || '').trim();
+    const docs = this.getDocuments();
+    const target = docs.find((d) => d.id === cleanId);
+    if (!target) {
+      throw new Error('ไม่พบเอกสารที่ต้องการลบ');
+    }
+    if (target.status !== 'DRAFT' || !String(target.documentNumber || '').startsWith('DRAFT-')) {
+      throw new Error('ไม่อนุญาตให้ลบเอกสารที่ออกเลขที่ทางการหรือยกเลิกแล้ว');
+    }
+    const next = docs.filter((d) => d.id !== cleanId);
+    localStorage.setItem(this.key('DOCUMENTS'), JSON.stringify(next));
+    this.logAudit('HARD_DELETE_DRAFT', 'DOCUMENT', cleanId, `ลบเอกสารฉบับร่างถาวร (${target.documentNumber})`);
+    return { ok: true, deletedId: cleanId, messageTh: THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS };
   }
 
   issueDocument(
     docInput: Omit<
       FinancialDocument,
       'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'
-    > & { id?: string }
+    > & { id?: string },
+    options?: ReplaceDocumentOptions
   ): FinancialDocument {
     const docs = this.getDocuments();
     const settings = this.getSettings();
@@ -1137,13 +1585,36 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
       updatedAt: now,
     };
 
-    // If this document replaces an abbreviated tax invoice (STAX -> TAX), mark the old STAX as REPLACED so it is not double-counted
-    if (
-      issuedDoc.documentType === 'TAX' &&
-      issuedDoc.referenceDocumentId
-    ) {
+    // Explicit HOTFIX #06.2 replacement OR STAX -> TAX replacement: preserve original, mark REPLACED
+    const explicitReplaceId = options?.replaceOriginalDocumentId?.trim() || '';
+    const replaceReason = options?.replacementReason?.trim() || '';
+    let replacedOrigAudit: { id: string; documentNumber: string; prevStatus: string; prevTotal: number } | null = null;
+    if (explicitReplaceId) {
+      const refIdx = docs.findIndex((d) => d.id === explicitReplaceId);
+      if (refIdx !== -1 && docs[refIdx].status === 'ISSUED') {
+        replacedOrigAudit = {
+          id: docs[refIdx].id,
+          documentNumber: docs[refIdx].documentNumber,
+          prevStatus: docs[refIdx].status,
+          prevTotal: docs[refIdx].grandTotalSatang,
+        };
+        docs[refIdx] = {
+          ...docs[refIdx],
+          status: 'REPLACED',
+          replacedByDocumentId: issuedDoc.id,
+          replacedByDocumentNumber: issuedDoc.documentNumber,
+          updatedAt: now,
+        };
+      }
+    } else if (issuedDoc.documentType === 'TAX' && issuedDoc.referenceDocumentId) {
       const refIdx = docs.findIndex((d) => d.id === issuedDoc.referenceDocumentId);
       if (refIdx !== -1 && docs[refIdx].documentType === 'STAX') {
+        replacedOrigAudit = {
+          id: docs[refIdx].id,
+          documentNumber: docs[refIdx].documentNumber,
+          prevStatus: docs[refIdx].status,
+          prevTotal: docs[refIdx].grandTotalSatang,
+        };
         docs[refIdx] = {
           ...docs[refIdx],
           status: 'REPLACED',
@@ -1179,23 +1650,53 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
 
     // Remove draft if upgrading from draft
     const filteredDocs = docInput.id ? docs.filter((d) => d.id !== docInput.id) : docs;
-    const nextDocs = [issuedDoc, ...filteredDocs];
+    const nextDocs = [{ ...issuedDoc, isDeleted: false }, ...filteredDocs];
 
     localStorage.setItem(this.key('SEQUENCES'), JSON.stringify(sequences));
     localStorage.setItem(this.key('DOCUMENTS'), JSON.stringify(nextDocs));
 
+    // Smart Learning: strictly after successful ISSUED save (never on DRAFT or failure; never IMEI/SN)
+    this.learnFromIssuedItems(issuedDoc.items, now);
+
+    if (replacedOrigAudit) {
+      this.logAudit(
+        'REPLACE',
+        'DOCUMENT',
+        replacedOrigAudit.id,
+        `ออกเอกสารทดแทน ${issuedDoc.documentNumber} แทน ${replacedOrigAudit.documentNumber}${replaceReason ? ` เหตุผล: ${replaceReason}` : ''}`,
+        {
+          documentId: replacedOrigAudit.id,
+          documentNumber: replacedOrigAudit.documentNumber,
+          relatedDocumentId: issuedDoc.id,
+          reason: replaceReason || 'ออกเอกสารทดแทน',
+          previousValues: { status: replacedOrigAudit.prevStatus, grandTotalSatang: replacedOrigAudit.prevTotal },
+          newValues: { status: 'REPLACED', replacedByDocumentNumber: issuedDoc.documentNumber },
+        }
+      );
+    }
+
     this.logAudit(
-      'ISSUE_DOCUMENT',
+      'ISSUE',
       'DOCUMENT',
       issuedDoc.id,
-      `ออกเอกสาร ${issuedDoc.documentNumber} (${issuedDoc.documentType}) ยอดรวม ${(issuedDoc.grandTotalSatang / 100).toFixed(2)} บาท`
+      `ออกเอกสาร ${issuedDoc.documentNumber} (${issuedDoc.documentType}) ยอดรวม ${(issuedDoc.grandTotalSatang / 100).toFixed(2)} บาท`,
+      {
+        documentId: issuedDoc.id,
+        documentNumber: issuedDoc.documentNumber,
+        relatedDocumentId: explicitReplaceId || issuedDoc.referenceDocumentId,
+        reason: replaceReason || issuedDoc.adjustmentReason,
+        newValues: { status: 'ISSUED', ...extractComparableDocumentSummary(issuedDoc) },
+      }
     );
 
-    return issuedDoc;
+    return { ...issuedDoc, isDeleted: false };
   }
 
-  cancelDocument(documentId: string, reason: string): FinancialDocument {
-    if (!reason || !reason.trim()) {
+  cancelDocument(documentId: string, reason: string, detail?: string): FinancialDocument {
+    const cleanReason = String(reason || '').trim();
+    const cleanDetail = String(detail || '').trim();
+    const combinedReason = cleanDetail ? `${cleanReason} — ${cleanDetail}` : cleanReason;
+    if (!cleanReason) {
       throw new Error('กรุณาระบุสาเหตุการยกเลิกเอกสาร');
     }
     const docs = this.getDocuments();
@@ -1203,23 +1704,238 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
     if (idx === -1) {
       throw new Error('ไม่พบเอกสารที่ต้องการยกเลิก');
     }
+    const existing = docs[idx];
+    if (existing.status === 'DRAFT') {
+      throw new Error('ฉบับร่างไม่สามารถยกเลิกทางภาษีได้ กรุณาแก้ไขหรือลบเอกสาร');
+    }
+    if (existing.status === 'CANCELLED') {
+      throw new Error('เอกสารนี้ถูกยกเลิกไปแล้ว');
+    }
+    if (existing.status === 'REPLACED') {
+      throw new Error(`เอกสารนี้ถูกออกใบทดแทนแล้ว (${existing.replacedByDocumentNumber || '-'})`);
+    }
     const now = new Date().toISOString();
     const updated: FinancialDocument = {
-      ...docs[idx],
+      ...existing,
       status: 'CANCELLED',
       cancelledAt: now,
-      cancellationReason: reason.trim(),
+      cancelledBy: DEFAULT_LOCAL_OPERATOR,
+      cancellationReason: combinedReason,
       updatedAt: now,
     };
     docs[idx] = updated;
     localStorage.setItem(this.key('DOCUMENTS'), JSON.stringify(docs));
     this.logAudit(
-      'CANCEL_DOCUMENT',
+      'CANCEL',
       'DOCUMENT',
       updated.id,
-      `ยกเลิกเอกสาร ${updated.documentNumber} สาเหตุ: ${reason.trim()}`
+      `ยกเลิกเอกสาร ${updated.documentNumber} สาเหตุ: ${combinedReason}`,
+      {
+        documentId: updated.id,
+        documentNumber: updated.documentNumber,
+        reason: combinedReason,
+        previousValues: { status: existing.status, isDeleted: Boolean(existing.isDeleted) },
+        newValues: { status: 'CANCELLED', isDeleted: Boolean(existing.isDeleted), cancellationReason: combinedReason },
+      }
     );
     return updated;
+  }
+
+  softDeleteDocument(documentId: string, reason: string): FinancialDocument {
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason) {
+      throw new Error('กรุณาระบุเหตุผลการลบเอกสาร');
+    }
+    const docs = this.getDocuments();
+    const idx = docs.findIndex((d) => d.id === documentId);
+    if (idx === -1) {
+      throw new Error('ไม่พบเอกสารที่ต้องการลบ');
+    }
+    const existing = docs[idx];
+    if (existing.isDeleted) {
+      throw new Error('เอกสารนี้อยู่ในรายการเอกสารที่ลบแล้ว');
+    }
+    const now = new Date().toISOString();
+    // STRICTLY Soft Delete — NEVER remove record, NEVER overwrite business/tax status!
+    const updated: FinancialDocument = {
+      ...existing,
+      isDeleted: true,
+      deletedAt: now,
+      deletedBy: DEFAULT_LOCAL_OPERATOR,
+      deletedReason: cleanReason,
+      updatedAt: now,
+    };
+    docs[idx] = updated;
+    localStorage.setItem(this.key('DOCUMENTS'), JSON.stringify(docs));
+    this.logAudit(
+      'SOFT_DELETE',
+      'DOCUMENT',
+      updated.id,
+      `ลบเอกสาร (ซ่อนจากรายการปกติ) ${updated.documentNumber} เหตุผล: ${cleanReason}`,
+      {
+        documentId: updated.id,
+        documentNumber: updated.documentNumber,
+        reason: cleanReason,
+        previousValues: { status: existing.status, isDeleted: false },
+        newValues: { status: existing.status, isDeleted: true, deletedReason: cleanReason },
+      }
+    );
+    return updated;
+  }
+
+  restoreDocument(documentId: string, reason: string): FinancialDocument {
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason) {
+      throw new Error('กรุณาระบุเหตุผลการกู้คืนเอกสาร');
+    }
+    const docs = this.getDocuments();
+    const idx = docs.findIndex((d) => d.id === documentId);
+    if (idx === -1) {
+      throw new Error('ไม่พบเอกสารที่ต้องการกู้คืน');
+    }
+    const existing = docs[idx];
+    if (!existing.isDeleted) {
+      throw new Error('เอกสารนี้ไม่ได้อยู่ในสถานะถูกลบ');
+    }
+    const now = new Date().toISOString();
+    // Preserve original tax status (CANCELLED stays CANCELLED, ISSUED stays ISSUED!)
+    const updated: FinancialDocument = {
+      ...existing,
+      isDeleted: false,
+      deletedAt: undefined,
+      deletedBy: undefined,
+      deletedReason: undefined,
+      updatedAt: now,
+    };
+    docs[idx] = updated;
+    localStorage.setItem(this.key('DOCUMENTS'), JSON.stringify(docs));
+    this.logAudit(
+      'RESTORE',
+      'DOCUMENT',
+      updated.id,
+      `กู้คืนเอกสาร ${updated.documentNumber} (คงสถานะ ${updated.status}) เหตุผล: ${cleanReason}`,
+      {
+        documentId: updated.id,
+        documentNumber: updated.documentNumber,
+        reason: cleanReason,
+        previousValues: { status: existing.status, isDeleted: true, deletedReason: existing.deletedReason },
+        newValues: { status: existing.status, isDeleted: false },
+      }
+    );
+    return updated;
+  }
+
+  bulkCancelDocuments(documentIds: string[], reason: string, detail?: string): BulkDocumentActionResult {
+    const ids = Array.from(new Set(documentIds.filter(Boolean)));
+    const succeededIds: string[] = [];
+    const ineligible: Array<{ id: string; documentNumber: string; reasonTh: string }> = [];
+    for (const id of ids) {
+      const existing = this.getDocuments().find((d) => d.id === id);
+      if (!existing) {
+        ineligible.push({ id, documentNumber: id, reasonTh: 'ไม่พบเอกสารในระบบ' });
+        continue;
+      }
+      if (existing.status !== 'ISSUED') {
+        ineligible.push({
+          id,
+          documentNumber: existing.documentNumber,
+          reasonTh:
+            existing.status === 'DRAFT'
+              ? 'ฉบับร่างไม่สามารถยกเลิกทางภาษีได้'
+              : existing.status === 'CANCELLED'
+              ? 'เอกสารถูกยกเลิกไปแล้ว'
+              : 'เอกสารถูกออกใบทดแทนแล้ว',
+        });
+        continue;
+      }
+      this.cancelDocument(id, reason, detail);
+      succeededIds.push(id);
+    }
+    return {
+      ok: succeededIds.length > 0,
+      totalCount: ids.length,
+      succeededIds,
+      ineligible,
+      messageTh: `ยกเลิกสำเร็จ ${succeededIds.length}/${ids.length} เอกสาร`,
+    };
+  }
+
+  bulkSoftDeleteDocuments(documentIds: string[], reason: string): BulkDocumentActionResult {
+    const ids = Array.from(new Set(documentIds.filter(Boolean)));
+    const succeededIds: string[] = [];
+    const ineligible: Array<{ id: string; documentNumber: string; reasonTh: string }> = [];
+    for (const id of ids) {
+      const existing = this.getDocuments().find((d) => d.id === id);
+      if (!existing) {
+        ineligible.push({ id, documentNumber: id, reasonTh: 'ไม่พบเอกสารในระบบ' });
+        continue;
+      }
+      if (existing.isDeleted) {
+        ineligible.push({ id, documentNumber: existing.documentNumber, reasonTh: 'อยู่ในรายการที่ลบแล้ว' });
+        continue;
+      }
+      this.softDeleteDocument(id, reason);
+      succeededIds.push(id);
+    }
+    return {
+      ok: succeededIds.length > 0,
+      totalCount: ids.length,
+      succeededIds,
+      ineligible,
+      messageTh: `ลบ (ซ่อน) สำเร็จ ${succeededIds.length}/${ids.length} เอกสาร`,
+    };
+  }
+
+  bulkRestoreDocuments(documentIds: string[], reason: string): BulkDocumentActionResult {
+    const ids = Array.from(new Set(documentIds.filter(Boolean)));
+    const succeededIds: string[] = [];
+    const ineligible: Array<{ id: string; documentNumber: string; reasonTh: string }> = [];
+    for (const id of ids) {
+      const existing = this.getDocuments().find((d) => d.id === id);
+      if (!existing) {
+        ineligible.push({ id, documentNumber: id, reasonTh: 'ไม่พบเอกสารในระบบ' });
+        continue;
+      }
+      if (!existing.isDeleted) {
+        ineligible.push({ id, documentNumber: existing.documentNumber, reasonTh: 'ไม่ได้อยู่ในสถานะถูกลบ' });
+        continue;
+      }
+      this.restoreDocument(id, reason);
+      succeededIds.push(id);
+    }
+    return {
+      ok: succeededIds.length > 0,
+      totalCount: ids.length,
+      succeededIds,
+      ineligible,
+      messageTh: `กู้คืนสำเร็จ ${succeededIds.length}/${ids.length} เอกสาร`,
+    };
+  }
+
+  recordDocumentAuditEvent(input: {
+    documentId: string;
+    documentNumber?: string;
+    action: DocumentAuditAction;
+    reason?: string;
+    details?: string;
+    previousValues?: Record<string, unknown> | null;
+    newValues?: Record<string, unknown> | null;
+    relatedDocumentId?: string;
+  }): AuditLogRecord {
+    return this.logAudit(
+      input.action,
+      'DOCUMENT',
+      input.documentId,
+      input.details || `${input.action} ${input.documentNumber || ''}`.trim(),
+      {
+        documentId: input.documentId,
+        documentNumber: input.documentNumber,
+        reason: input.reason,
+        previousValues: input.previousValues ?? null,
+        newValues: input.newValues ?? null,
+        relatedDocumentId: input.relatedDocumentId,
+      }
+    );
   }
 
   getPurchaseVatRecords(): PurchaseVatRecord[] {
@@ -1634,6 +2350,12 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
       documents: this.getDocuments(),
       purchaseVat: this.getPurchaseVatRecords(),
       sequences: this.getSequences(),
+      masterSuggestions: this.getMasterSuggestions(),
+      auditLogs: this.getAuditLogs(),
+      appFlags: Object.entries(this.getAppFlags()).map(([flag_key, flag_value]) => ({
+        flag_key,
+        flag_value,
+      })),
     };
     return JSON.stringify(payload, null, 2);
   }
@@ -1650,6 +2372,9 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
       documents?: FinancialDocument[];
       purchaseVat?: PurchaseVatRecord[];
       sequences?: SequenceRecord[];
+      masterSuggestions?: MasterSuggestion[];
+      auditLogs?: AuditLogRecord[];
+      appFlags?: Array<{ flag_key?: string; flagKey?: string; flag_value?: string; flagValue?: string }>;
     };
 
     try {
@@ -1706,6 +2431,29 @@ class BrowserLocalStorageRepository implements IMiniTaxRepository {
       JSON.stringify(parsed.purchaseVat || [])
     );
     localStorage.setItem(this.key('SEQUENCES', targetProfileId), JSON.stringify(reconciledSeqs));
+
+    if (Array.isArray(parsed.masterSuggestions)) {
+      localStorage.setItem(
+        this.key('MASTER_SUGGESTIONS', targetProfileId),
+        JSON.stringify(parsed.masterSuggestions)
+      );
+    }
+    if (Array.isArray(parsed.appFlags)) {
+      const flagsObj: Record<string, string> = {};
+      for (const f of parsed.appFlags) {
+        const key = f.flag_key || f.flagKey;
+        const val = f.flag_value ?? f.flagValue;
+        if (key && val != null) flagsObj[key] = String(val);
+      }
+      this.setAppFlags(flagsObj, targetProfileId);
+    }
+
+    if (Array.isArray(parsed.auditLogs)) {
+      localStorage.setItem(
+        this.key('AUDIT_LOGS', targetProfileId),
+        JSON.stringify(parsed.auditLogs.slice(0, 1000))
+      );
+    }
 
     if (hasNewerCurrentDocs && targetProfileMode === 'CURRENT') {
       localStorage.setItem(this.key('REQUIRES_RECONCILIATION', targetProfileId), 'true');

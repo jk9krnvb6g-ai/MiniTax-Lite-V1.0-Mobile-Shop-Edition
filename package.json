@@ -1,14 +1,14 @@
 {
   "name": "minitax-lite",
   "private": true,
-  "version": "1.1.0",
+  "version": "2.0.0",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "tsx --test src/utils/finance.test.ts src/utils/maintenance.test.ts src/utils/issuanceWorkflow.test.ts src/utils/printBulk.test.ts src/utils/hotfix05.test.ts electron/electron.test.ts",
+    "test": "tsx --test src/utils/finance.test.ts src/utils/maintenance.test.ts src/utils/issuanceWorkflow.test.ts src/utils/printBulk.test.ts src/utils/hotfix05.test.ts src/utils/hotfix06.test.ts src/utils/hotfix062.test.ts src/utils/v2Analytics.test.ts electron/electron.test.ts",
     "electron:dev": "electron .",
     "electron:rebuild": "electron-builder install-app-deps",
     "dist:win": "npm run build && electron-builder --win portable --x64",

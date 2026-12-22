@@ -14,21 +14,32 @@ import {
   AlertCircle,
   FilePlus2,
   Loader2,
+  Edit3,
+  X,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   BranchType,
   Customer,
   CustomerType,
   DeviceIdentifier,
+  DocumentEditOptions,
   DocumentItemInput,
   DocumentType,
   FinancialDocument,
+  MasterSuggestion,
   PaymentMethod,
   PricingMode,
   ProductCategory,
+  ReplaceDocumentOptions,
+  SaveSuggestionInput,
   ShopSettings,
+  SuggestionMutationResult,
   TaxTreatment,
 } from '../types/minitax';
+import { EditableCombobox } from './EditableCombobox';
+import { findDuplicateCustomers } from '../utils/masterData';
+import { buildDocumentSnapshotDiff } from '../utils/documentAudit';
 import {
   bahtToSatang,
   calculateDocumentTotals,
@@ -106,11 +117,15 @@ export type RelatedDocumentMode =
   | 'FOLLOW_UP_RECEIPT'
   | 'CREDIT_NOTE'
   | 'DEBIT_NOTE'
-  | 'REPLACE_STAX_WITH_TAX';
+  | 'REPLACE_STAX_WITH_TAX'
+  | 'COPY_AS_NEW'
+  | 'EDIT_DRAFT'
+  | 'EDIT_ISSUED_CORRECTION';
 
 interface DocumentIssuanceViewProps {
   settings: ShopSettings;
   customers: Customer[];
+  masterSuggestions?: MasterSuggestion[];
   existingDocuments: FinancialDocument[];
   initialRelationContext?: {
     mode: RelatedDocumentMode;
@@ -119,10 +134,29 @@ interface DocumentIssuanceViewProps {
   onClearRelationContext?: () => void;
   onSaveCustomer: (
     cust: Omit<Customer, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
-  ) => Customer;
-  onSaveDraft: (doc: FinancialDocument) => FinancialDocument;
+  ) => Promise<Customer> | Customer;
+  onDeleteCustomer?: (
+    customerId: string
+  ) => Promise<{ ok: boolean; messageTh: string }> | { ok: boolean; messageTh: string };
+  onSaveSuggestion?: (
+    input: SaveSuggestionInput
+  ) => Promise<SuggestionMutationResult> | SuggestionMutationResult;
+  onRenameSuggestion?: (
+    id: string,
+    newValue: string,
+    parentBrand?: string
+  ) => Promise<SuggestionMutationResult> | SuggestionMutationResult;
+  onDeleteSuggestion?: (
+    id: string
+  ) => Promise<{ ok: boolean; messageTh: string }> | { ok: boolean; messageTh: string };
+  onMergeSuggestions?: (
+    sourceId: string,
+    targetId: string
+  ) => Promise<SuggestionMutationResult> | SuggestionMutationResult;
+  onSaveDraft: (doc: FinancialDocument, options?: DocumentEditOptions) => FinancialDocument;
   onIssueDocument: (
-    doc: Omit<FinancialDocument, 'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'>
+    doc: Omit<FinancialDocument, 'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'>,
+    options?: ReplaceDocumentOptions
   ) => Promise<FinancialDocument> | FinancialDocument;
   onVerifyDocumentSaved?: (saved: FinancialDocument) => Promise<boolean> | boolean;
   onPrintDocument?: (doc: FinancialDocument) => Promise<{ ok: boolean; error?: string }>;
@@ -143,10 +177,16 @@ interface DocumentIssuanceViewProps {
 export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
   settings,
   customers,
+  masterSuggestions = [],
   existingDocuments,
   initialRelationContext,
   onClearRelationContext,
   onSaveCustomer,
+  onDeleteCustomer,
+  onSaveSuggestion,
+  onRenameSuggestion,
+  onDeleteSuggestion,
+  onMergeSuggestions,
   onSaveDraft,
   onIssueDocument,
   onVerifyDocumentSaved,
@@ -167,6 +207,13 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
   }, [settings.isVatRegistered, settings.canIssueAbbreviatedTaxInvoice]);
 
   const resolveInitialDocType = (): DocumentType => {
+    if (
+      initialRelationContext?.mode === 'COPY_AS_NEW' ||
+      initialRelationContext?.mode === 'EDIT_DRAFT' ||
+      initialRelationContext?.mode === 'EDIT_ISSUED_CORRECTION'
+    ) {
+      return initialRelationContext.sourceDocument.documentType;
+    }
     if (initialRelationContext?.mode === 'CREDIT_NOTE') return 'CN';
     if (initialRelationContext?.mode === 'DEBIT_NOTE') return 'DN';
     if (initialRelationContext?.mode === 'FOLLOW_UP_RECEIPT') return 'REC';
@@ -212,21 +259,45 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
   );
   const [buyerBranchCode, setBuyerBranchCode] = useState<string>(srcBuyer?.branchCode || '00000');
   const [buyerPhone, setBuyerPhone] = useState<string>(srcBuyer?.phone || '');
+  const isCopyAsNew = initialRelationContext?.mode === 'COPY_AS_NEW';
+  const isEditDraft = initialRelationContext?.mode === 'EDIT_DRAFT';
+  const isEditIssuedCorrection = initialRelationContext?.mode === 'EDIT_ISSUED_CORRECTION';
+  const [correctionAction, setCorrectionAction] = useState<'REPLACE' | 'CREDIT_NOTE' | 'DEBIT_NOTE'>('REPLACE');
+  const [editDiffModal, setEditDiffModal] = useState<{
+    kind: 'DRAFT' | 'ISSUED_CORRECTION';
+    reason: string;
+    openPrintAfter?: boolean;
+  } | null>(null);
   const [contractNumber, setContractNumber] = useState<string>(
-    initialRelationContext?.sourceDocument.contractNumber || ''
+    isCopyAsNew ? '' : initialRelationContext?.sourceDocument.contractNumber || ''
   );
   const [saveCustomerToMaster, setSaveCustomerToMaster] = useState<boolean>(false);
   const [showOptionalStaxCustomer, setShowOptionalStaxCustomer] = useState<boolean>(false);
 
+  // Inline customer management modals in search dropdown
+  const [editingMasterCustomer, setEditingMasterCustomer] = useState<Customer | null>(null);
+  const [editCustForm, setEditCustForm] = useState<{
+    customerType: CustomerType;
+    name: string;
+    companyName: string;
+    taxId: string;
+    branchType: BranchType;
+    branchCode: string;
+    address: string;
+    phone: string;
+  } | null>(null);
+  const [editCustError, setEditCustError] = useState('');
+  const [deletingMasterCustomer, setDeletingMasterCustomer] = useState<Customer | null>(null);
+
   // Reference document state (for CN, DN, Follow-up REC, or STAX replacement created from History)
   const [referenceDocId, setReferenceDocId] = useState<string>(
-    initialRelationContext?.sourceDocument.id || ''
+    isCopyAsNew || isEditDraft ? '' : initialRelationContext?.sourceDocument.id || ''
   );
   const [referenceDocNumber, setReferenceDocNumber] = useState<string>(
-    initialRelationContext?.sourceDocument.documentNumber || ''
+    isCopyAsNew || isEditDraft ? '' : initialRelationContext?.sourceDocument.documentNumber || ''
   );
   const [referenceDocDate, setReferenceDocDate] = useState<string>(
-    initialRelationContext?.sourceDocument.issueDate || ''
+    isCopyAsNew || isEditDraft ? '' : initialRelationContext?.sourceDocument.issueDate || ''
   );
   const [adjustmentReason, setAdjustmentReason] = useState<string>(
     initialRelationContext?.mode === 'CREDIT_NOTE'
@@ -255,6 +326,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
 
   const [items, setItems] = useState<DocumentItemInput[]>(() => {
     if (initialRelationContext?.sourceDocument) {
+      const copying = initialRelationContext.mode === 'COPY_AS_NEW';
       return initialRelationContext.sourceDocument.items.map((it) => ({
         id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         productCode: it.productCode,
@@ -266,7 +338,28 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         discountSatang: it.discountSatang,
         taxTreatment: it.taxTreatment,
         vatRate: it.vatRate,
-        devices: it.devices ? [...it.devices] : [],
+        devices: it.devices
+          ? it.devices.map((d, idx) =>
+              copying
+                ? {
+                    // Copy specs ONLY — strictly clear IMEI 1, IMEI 2, Serial Number, and dates!
+                    id: `dev-copy-${Date.now()}-${idx}`,
+                    brand: d.brand,
+                    model: d.model,
+                    ram: d.ram,
+                    storageCapacity: d.storageCapacity,
+                    color: d.color,
+                    condition: d.condition,
+                    warrantyPeriod: d.warrantyPeriod,
+                    imei1: '',
+                    imei2: '',
+                    serialNumber: '',
+                    warrantyExpireDate: '',
+                    notes: '',
+                  }
+                : { ...d }
+            )
+          : [],
       }));
     }
     return [createDefaultItem()];
@@ -276,12 +369,41 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
   const [expandedDeviceItemIds, setExpandedDeviceItemIds] = useState<Record<string, boolean>>({});
 
   // Payment & VAT state
-  const [documentDiscountBahtStr, setDocumentDiscountBahtStr] = useState<string>('0');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('เงินสด');
-  const [isUnpaidOrPartial, setIsUnpaidOrPartial] = useState<boolean>(false);
-  const [customPaidBahtStr, setCustomPaidBahtStr] = useState<string>('');
+  const [documentDiscountBahtStr, setDocumentDiscountBahtStr] = useState<string>(() => {
+    if (
+      (isEditDraft || isEditIssuedCorrection) &&
+      initialRelationContext?.sourceDocument.documentDiscountSatang
+    ) {
+      return String(Math.round(initialRelationContext.sourceDocument.documentDiscountSatang / 100));
+    }
+    return '0';
+  });
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    (isEditDraft || isEditIssuedCorrection) && initialRelationContext?.sourceDocument.paymentMethod
+      ? initialRelationContext.sourceDocument.paymentMethod
+      : 'เงินสด'
+  );
+  const [isUnpaidOrPartial, setIsUnpaidOrPartial] = useState<boolean>(
+    Boolean(
+      (isEditDraft || isEditIssuedCorrection) &&
+        initialRelationContext?.sourceDocument.outstandingSatang &&
+        initialRelationContext.sourceDocument.outstandingSatang > 0
+    )
+  );
+  const [customPaidBahtStr, setCustomPaidBahtStr] = useState<string>(() => {
+    if (
+      (isEditDraft || isEditIssuedCorrection) &&
+      initialRelationContext?.sourceDocument.outstandingSatang &&
+      initialRelationContext.sourceDocument.outstandingSatang > 0
+    ) {
+      return String((initialRelationContext.sourceDocument.paidAmountSatang || 0) / 100);
+    }
+    return '';
+  });
   const [showAdvancedPaymentAndVat, setShowAdvancedPaymentAndVat] = useState<boolean>(false);
-  const [notes, setNotes] = useState<string>('');
+  const [notes, setNotes] = useState<string>(
+    isEditDraft || isEditIssuedCorrection ? initialRelationContext?.sourceDocument.notes || '' : ''
+  );
 
   // Submission & validation states
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
@@ -404,6 +526,32 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
       )
       .slice(0, 8);
   }, [customers, customerSearchText]);
+
+  // Real-time duplicate detection when saving customer to master list
+  const potentialDuplicateCustomers = useMemo(() => {
+    if (!saveCustomerToMaster || !buyerName.trim()) return [];
+    return findDuplicateCustomers(customers, {
+      id: selectedCustomerId || undefined,
+      name: buyerName.trim(),
+      companyName: customerType === 'ORGANIZATION' ? buyerName.trim() : undefined,
+      taxId: buyerTaxId.trim() || undefined,
+      branchType: buyerBranchType,
+      branchCode: buyerBranchType === 'HEAD_OFFICE' ? '00000' : buyerBranchCode.trim(),
+      address: buyerAddress.trim() || undefined,
+      phone: buyerPhone.trim() || undefined,
+    });
+  }, [
+    saveCustomerToMaster,
+    selectedCustomerId,
+    customers,
+    customerType,
+    buyerName,
+    buyerTaxId,
+    buyerBranchType,
+    buyerBranchCode,
+    buyerAddress,
+    buyerPhone,
+  ]);
 
   // Previously entered product descriptions for 1-click reuse (Section 9)
   const previousDescriptions = useMemo(() => {
@@ -706,7 +854,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
       differenceAmountSatang:
         documentType === 'CN' || documentType === 'DN' ? totals.grandTotalSatang : undefined,
       notes: notes.trim() || undefined,
-      templateVersion: '1.1.0',
+      templateVersion: '2.0.0',
     };
   };
 
@@ -724,6 +872,13 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
 
   const handleSaveAsDraft = () => {
     setValidationErrors([]);
+    if (isEditDraft && initialRelationContext?.sourceDocument) {
+      setEditDiffModal({
+        kind: 'DRAFT',
+        reason: 'ปรับปรุงข้อมูลฉบับร่าง',
+      });
+      return;
+    }
     const payload = buildDocumentPayload();
     const saved = onSaveDraft({
       ...payload,
@@ -734,6 +889,26 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
       updatedAt: new Date().toISOString(),
     });
     setDraftStatusMsg(`บันทึกร่าง ${saved.documentNumber} เรียบร้อยแล้ว (ยังไม่ใช้เลขที่บิลจริง)`);
+  };
+
+  const commitDraftEditWithReason = (reason: string) => {
+    if (!initialRelationContext?.sourceDocument) return;
+    const orig = initialRelationContext.sourceDocument;
+    const payload = buildDocumentPayload();
+    const saved = onSaveDraft(
+      {
+        ...payload,
+        id: orig.id,
+        documentNumber: orig.documentNumber,
+        transactionId: orig.transactionId,
+        status: 'DRAFT',
+        createdAt: orig.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+      { editReason: reason.trim() }
+    );
+    setEditDiffModal(null);
+    setDraftStatusMsg(`แก้ไขฉบับร่าง ${saved.documentNumber} เรียบร้อยแล้ว`);
   };
 
   const handleRequestIssue = (openPrintAfter = false) => {
@@ -813,10 +988,16 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
     });
   };
 
-  const handleConfirmIssue = async () => {
-    if (submittingMutexRef.current || isSubmitting || !pendingConfirmation) return;
+  const handleConfirmIssue = async (override?: {
+    reasonOverride?: string;
+    openPrintAfterOverride?: boolean;
+  }) => {
+    const hasOverride = override !== undefined;
+    if (submittingMutexRef.current || isSubmitting || (!pendingConfirmation && !hasOverride)) return;
 
-    const { openPrintAfter } = pendingConfirmation;
+    const openPrintAfter = hasOverride
+      ? Boolean(override.openPrintAfterOverride)
+      : Boolean(pendingConfirmation?.openPrintAfter);
     submittingMutexRef.current = true;
     setIsSubmitting(true);
     setSubmissionStageLabel(PIPELINE_STAGE_LABELS_TH.SAVING);
@@ -844,19 +1025,78 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         },
         saveDocument: async () => {
           if (saveCustomerToMaster && buyerName.trim()) {
-            onSaveCustomer({
-              customerType,
+            // Avoid silently inserting duplicate customers; update only if explicitly matched via selectedCustomerId
+            const dups = findDuplicateCustomers(customers, {
+              id: selectedCustomerId || undefined,
               name: buyerName.trim(),
               companyName: customerType === 'ORGANIZATION' ? buyerName.trim() : undefined,
               taxId: normalizeTaxIdDigits(buyerTaxId) || undefined,
-              address: buyerAddress.trim() || undefined,
               branchType: buyerBranchType,
               branchCode:
                 buyerBranchType === 'HEAD_OFFICE' ? '00000' : buyerBranchCode.trim(),
+              address: buyerAddress.trim() || undefined,
               phone: sanitizePhoneInput(buyerPhone) || undefined,
             });
+            if (dups.length === 0) {
+              await onSaveCustomer({
+                id: selectedCustomerId || undefined,
+                customerType,
+                name: buyerName.trim(),
+                companyName: customerType === 'ORGANIZATION' ? buyerName.trim() : undefined,
+                taxId: normalizeTaxIdDigits(buyerTaxId) || undefined,
+                address: buyerAddress.trim() || undefined,
+                branchType: buyerBranchType,
+                branchCode:
+                  buyerBranchType === 'HEAD_OFFICE' ? '00000' : buyerBranchCode.trim(),
+                phone: sanitizePhoneInput(buyerPhone) || undefined,
+              });
+            }
           }
           const payload = buildDocumentPayload();
+          if (isEditIssuedCorrection && initialRelationContext?.sourceDocument) {
+            const orig = initialRelationContext.sourceDocument;
+            const reasonText =
+              override?.reasonOverride?.trim() ||
+              editDiffModal?.reason?.trim() ||
+              adjustmentReason.trim() ||
+              'ออกเอกสารแก้ไข/ทดแทน';
+            if (correctionAction === 'CREDIT_NOTE') {
+              return await onIssueDocument({
+                ...payload,
+                documentType: 'CN',
+                referenceDocumentId: orig.id,
+                referenceDocumentNumber: orig.documentNumber,
+                referenceDocumentDate: orig.issueDate,
+                adjustmentReason: reasonText,
+                originalAmountSatang: orig.grandTotalSatang,
+              });
+            }
+            if (correctionAction === 'DEBIT_NOTE') {
+              return await onIssueDocument({
+                ...payload,
+                documentType: 'DN',
+                referenceDocumentId: orig.id,
+                referenceDocumentNumber: orig.documentNumber,
+                referenceDocumentDate: orig.issueDate,
+                adjustmentReason: reasonText,
+                originalAmountSatang: orig.grandTotalSatang,
+              });
+            }
+            return await onIssueDocument(
+              {
+                ...payload,
+                referenceDocumentId: orig.id,
+                referenceDocumentNumber: orig.documentNumber,
+                referenceDocumentDate: orig.issueDate,
+                adjustmentReason: reasonText,
+                originalAmountSatang: orig.grandTotalSatang,
+              },
+              {
+                replaceOriginalDocumentId: orig.id,
+                replacementReason: reasonText,
+              }
+            );
+          }
           return await onIssueDocument(payload);
         },
         verifySaved: async (saved) => {
@@ -1011,6 +1251,41 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Safe Editing Banner for Issued Document Correction (Section 04) */}
+      {isEditIssuedCorrection && initialRelationContext?.sourceDocument && (
+        <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-amber-950 space-y-1">
+            <div className="font-bold text-sm flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              โหมดแก้ไขเอกสารที่ออกจริงแล้ว: {initialRelationContext.sourceDocument.documentNumber}
+            </div>
+            <p className="text-amber-900">
+              ระบบจะ <strong>ไม่เขียนทับเอกสารทางภาษีต้นฉบับ</strong> กรุณาตรวจสอบข้อมูลและเลือกกระบวนการแก้ไขที่เหมาะสมก่อนออกเอกสารใหม่
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {([
+              { id: 'REPLACE', label: 'ออกเอกสารทดแทน' },
+              { id: 'CREDIT_NOTE', label: 'ออกใบลดหนี้ (CN)' },
+              { id: 'DEBIT_NOTE', label: 'ออกใบเพิ่มหนี้ (DN)' },
+            ] as const).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setCorrectionAction(opt.id)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                  correctionAction === opt.id
+                    ? 'bg-amber-600 text-white border-amber-600'
+                    : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Post-Issuance Success Card (Immutable Document Snapshot + Auto-Reset Ready State) */}
       {issuedSuccessDoc && (
         <div
@@ -1311,22 +1586,65 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
               </div>
 
               {showCustomerSuggestions && matchingCustomers.length > 0 && (
-                <div className="mt-1 p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg max-h-48 overflow-y-auto z-20 space-y-1">
+                <div className="mt-1 p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg max-h-60 overflow-y-auto z-20 space-y-1">
                   {matchingCustomers.map((c) => (
-                    <button
+                    <div
                       key={c.id}
-                      type="button"
-                      onClick={() => handleApplyCustomer(c)}
-                      className="w-full text-left px-3 py-2 text-xs hover:bg-blue-50 dark:hover:bg-slate-800 rounded-md flex items-center justify-between"
+                      className="w-full px-3 py-2 text-xs hover:bg-blue-50/70 dark:hover:bg-slate-800 rounded-md flex flex-wrap items-center justify-between gap-2"
                     >
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">
-                        {c.companyName || c.name}
-                      </span>
-                      <span className="text-slate-500 font-mono">
-                        {c.phone ? `โทร: ${c.phone} ` : ''}
-                        {c.taxId ? `· เลขภาษี: ${c.taxId}` : ''}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyCustomer(c)}
+                        className="flex-1 min-w-[160px] text-left"
+                      >
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          {c.companyName || c.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {c.phone ? `โทร: ${c.phone} ` : ''}
+                          {c.taxId ? `· เลขภาษี: ${c.taxId}` : ''}
+                          {c.branchType === 'BRANCH' ? ` · สาขา ${c.branchCode || '00001'}` : ''}
+                        </div>
+                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleApplyCustomer(c)}
+                          className="px-2 py-1 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-semibold"
+                        >
+                          เลือกใช้
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMasterCustomer(c);
+                            setEditCustForm({
+                              customerType: c.customerType,
+                              name: c.name || '',
+                              companyName: c.companyName || '',
+                              taxId: c.taxId ? sanitizeTaxIdInput(c.taxId) : '',
+                              branchType: c.branchType || 'HEAD_OFFICE',
+                              branchCode: c.branchCode || '00000',
+                              address: c.address || '',
+                              phone: c.phone || '',
+                            });
+                            setEditCustError('');
+                          }}
+                          className="px-2 py-1 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 text-[11px] inline-flex items-center gap-0.5"
+                        >
+                          <Edit3 className="w-3 h-3" /> แก้ไข
+                        </button>
+                        {onDeleteCustomer && (
+                          <button
+                            type="button"
+                            onClick={() => setDeletingMasterCustomer(c)}
+                            className="px-2 py-1 rounded bg-rose-50 text-rose-700 hover:bg-rose-100 text-[11px] inline-flex items-center gap-0.5"
+                          >
+                            <Trash2 className="w-3 h-3" /> ลบ
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   ))}
                   <div className="pt-1 border-t border-slate-100 dark:border-slate-800 text-right">
                     <button
@@ -1531,6 +1849,55 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
               />
               <span>บันทึกข้อมูลลูกค้าไว้ใช้ครั้งต่อไป</span>
             </label>
+
+            {potentialDuplicateCustomers.length > 0 && (
+              <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">พบข้อมูลซ้ำในฐานข้อมูลลูกค้า</div>
+                    <div className="text-[11px] text-amber-800 mt-0.5">
+                      ตรงกับลูกค้า: <span className="font-semibold">{potentialDuplicateCustomers[0].companyName || potentialDuplicateCustomers[0].name}</span>
+                      {potentialDuplicateCustomers[0].taxId ? ` (เลขภาษี ${potentialDuplicateCustomers[0].taxId})` : ''}
+                      {potentialDuplicateCustomers[0].branchType === 'BRANCH'
+                        ? ` สาขา ${potentialDuplicateCustomers[0].branchCode || '00001'}`
+                        : ' สำนักงานใหญ่'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleApplyCustomer(potentialDuplicateCustomers[0])}
+                    className="px-2.5 py-1 rounded bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 font-semibold"
+                  >
+                    ใช้ข้อมูลเดิม
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const target = potentialDuplicateCustomers[0];
+                      await onSaveCustomer({
+                        id: target.id,
+                        customerType,
+                        name: buyerName.trim(),
+                        companyName: customerType === 'ORGANIZATION' ? buyerName.trim() : undefined,
+                        taxId: normalizeTaxIdDigits(buyerTaxId) || undefined,
+                        address: buyerAddress.trim() || undefined,
+                        branchType: buyerBranchType,
+                        branchCode:
+                          buyerBranchType === 'HEAD_OFFICE' ? '00000' : buyerBranchCode.trim(),
+                        phone: sanitizePhoneInput(buyerPhone) || undefined,
+                      });
+                      setSelectedCustomerId(target.id);
+                    }}
+                    className="px-2.5 py-1 rounded bg-amber-600 text-white hover:bg-amber-700 font-semibold"
+                  >
+                    อัปเดตข้อมูลเดิม
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -1604,17 +1971,30 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                     >
                       ชื่อสินค้า / บริการ *
                     </label>
-                    <input
-                      id={descFieldId}
-                      type="text"
-                      aria-invalid={Boolean(invalidFieldIds[descFieldId])}
-                      placeholder="เช่น iPhone 16 Pro 256GB หรือ เปลี่ยนหน้าจอ"
+                    <EditableCombobox
                       value={item.description}
-                      onChange={(e) => {
-                        updateItemField(item.id, 'description', e.target.value);
+                      category="PRODUCT_NAME"
+                      suggestions={masterSuggestions}
+                      ariaLabel="ชื่อสินค้า / บริการ"
+                      placeholder="เช่น iPhone 16 Pro 256GB หรือ เปลี่ยนหน้าจอ"
+                      onChange={(nextVal) => {
+                        updateItemField(item.id, 'description', nextVal);
                         clearFieldInvalid(descFieldId);
                       }}
-                      className={`w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border ${
+                      onSelectSuggestion={(sug) => {
+                        if (sug.defaultCategory) {
+                          updateItemField(item.id, 'category', sug.defaultCategory);
+                        }
+                        if (sug.defaultUnitPriceSatang && item.unitPriceSatang === 0) {
+                          updateItemField(item.id, 'unitPriceSatang', sug.defaultUnitPriceSatang);
+                        }
+                        clearFieldInvalid(descFieldId);
+                      }}
+                      onAddSuggestion={onSaveSuggestion}
+                      onRenameSuggestion={onRenameSuggestion}
+                      onDeleteSuggestion={onDeleteSuggestion}
+                      onMergeSuggestions={onMergeSuggestions}
+                      inputClassName={`w-full px-3 py-2 pr-7 rounded-lg bg-white dark:bg-slate-900 border ${
                         invalidFieldIds[descFieldId]
                           ? 'border-red-500 ring-2 ring-red-200 dark:ring-red-900/60'
                           : 'border-slate-300 dark:border-slate-700'
@@ -1756,58 +2136,88 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                           )}
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
                           <div>
                             <label className="block text-slate-500 mb-1">ยี่ห้อ (Brand)</label>
-                            <input
-                              type="text"
-                              placeholder="เช่น Apple, Samsung"
+                            <EditableCombobox
                               value={dev.brand || ''}
-                              onChange={(e) =>
-                                updateDeviceField(item.id, devIdx, 'brand', e.target.value)
-                              }
-                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                              category="BRAND"
+                              suggestions={masterSuggestions}
+                              ariaLabel="ยี่ห้อ"
+                              placeholder="เช่น Apple, Samsung"
+                              onChange={(val) => updateDeviceField(item.id, devIdx, 'brand', val)}
+                              onAddSuggestion={onSaveSuggestion}
+                              onRenameSuggestion={onRenameSuggestion}
+                              onDeleteSuggestion={onDeleteSuggestion}
+                              onMergeSuggestions={onMergeSuggestions}
+                              inputClassName="w-full px-2.5 py-1.5 pr-7 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
                             />
                           </div>
                           <div>
                             <label className="block text-slate-500 mb-1">รุ่น (Model)</label>
-                            <input
-                              type="text"
-                              placeholder="เช่น iPhone 16 Pro"
+                            <EditableCombobox
                               value={dev.model || ''}
-                              onChange={(e) =>
-                                updateDeviceField(item.id, devIdx, 'model', e.target.value)
-                              }
-                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                              category="MODEL"
+                              parentBrand={dev.brand || ''}
+                              suggestions={masterSuggestions}
+                              ariaLabel="รุ่น"
+                              placeholder="เช่น iPhone 16 Pro"
+                              onChange={(val) => updateDeviceField(item.id, devIdx, 'model', val)}
+                              onAddSuggestion={onSaveSuggestion}
+                              onRenameSuggestion={onRenameSuggestion}
+                              onDeleteSuggestion={onDeleteSuggestion}
+                              onMergeSuggestions={onMergeSuggestions}
+                              inputClassName="w-full px-2.5 py-1.5 pr-7 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-500 mb-1">RAM</label>
+                            <EditableCombobox
+                              value={dev.ram || ''}
+                              category="RAM"
+                              suggestions={masterSuggestions}
+                              ariaLabel="RAM"
+                              placeholder="เช่น 8GB, 12GB"
+                              onChange={(val) => updateDeviceField(item.id, devIdx, 'ram', val)}
+                              onAddSuggestion={onSaveSuggestion}
+                              onRenameSuggestion={onRenameSuggestion}
+                              onDeleteSuggestion={onDeleteSuggestion}
+                              onMergeSuggestions={onMergeSuggestions}
+                              inputClassName="w-full px-2.5 py-1.5 pr-7 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
                             />
                           </div>
                           <div>
                             <label className="block text-slate-500 mb-1">ความจุ (Storage)</label>
-                            <input
-                              type="text"
-                              placeholder="เช่น 256GB"
+                            <EditableCombobox
                               value={dev.storageCapacity || ''}
-                              onChange={(e) =>
-                                updateDeviceField(
-                                  item.id,
-                                  devIdx,
-                                  'storageCapacity',
-                                  e.target.value
-                                )
+                              category="STORAGE"
+                              suggestions={masterSuggestions}
+                              ariaLabel="ความจุ"
+                              placeholder="เช่น 256GB, 1TB"
+                              onChange={(val) =>
+                                updateDeviceField(item.id, devIdx, 'storageCapacity', val)
                               }
-                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                              onAddSuggestion={onSaveSuggestion}
+                              onRenameSuggestion={onRenameSuggestion}
+                              onDeleteSuggestion={onDeleteSuggestion}
+                              onMergeSuggestions={onMergeSuggestions}
+                              inputClassName="w-full px-2.5 py-1.5 pr-7 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
                             />
                           </div>
                           <div>
                             <label className="block text-slate-500 mb-1">สี (Color)</label>
-                            <input
-                              type="text"
-                              placeholder="เช่น Natural Titanium"
+                            <EditableCombobox
                               value={dev.color || ''}
-                              onChange={(e) =>
-                                updateDeviceField(item.id, devIdx, 'color', e.target.value)
-                              }
-                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                              category="COLOR"
+                              suggestions={masterSuggestions}
+                              ariaLabel="สี"
+                              placeholder="เช่น Natural Titanium"
+                              onChange={(val) => updateDeviceField(item.id, devIdx, 'color', val)}
+                              onAddSuggestion={onSaveSuggestion}
+                              onRenameSuggestion={onRenameSuggestion}
+                              onDeleteSuggestion={onDeleteSuggestion}
+                              onMergeSuggestions={onMergeSuggestions}
+                              inputClassName="w-full px-2.5 py-1.5 pr-7 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
                             />
                           </div>
                           <div>
@@ -1869,19 +2279,20 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                           </div>
                           <div>
                             <label className="block text-slate-500 mb-1">การรับประกัน</label>
-                            <input
-                              type="text"
-                              placeholder="เช่น ประกันศูนย์ 1 ปี"
+                            <EditableCombobox
                               value={dev.warrantyPeriod || ''}
-                              onChange={(e) =>
-                                updateDeviceField(
-                                  item.id,
-                                  devIdx,
-                                  'warrantyPeriod',
-                                  e.target.value
-                                )
+                              category="WARRANTY"
+                              suggestions={masterSuggestions}
+                              ariaLabel="การรับประกัน"
+                              placeholder="เช่น ประกันศูนย์ 1 ปี"
+                              onChange={(val) =>
+                                updateDeviceField(item.id, devIdx, 'warrantyPeriod', val)
                               }
-                              className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                              onAddSuggestion={onSaveSuggestion}
+                              onRenameSuggestion={onRenameSuggestion}
+                              onDeleteSuggestion={onDeleteSuggestion}
+                              onMergeSuggestions={onMergeSuggestions}
+                              inputClassName="w-full px-2.5 py-1.5 pr-7 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
                             />
                           </div>
                           <div>
@@ -2179,7 +2590,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                 type="button"
                 disabled={isSubmitting}
                 onClick={handlePreviewDraft}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-[#334155] bg-[#F1F5F9] hover:bg-slate-200 border border-[#E2E8F0] rounded-xl transition-colors disabled:opacity-50"
               >
                 <Eye className="w-4 h-4" />
                 ดูตัวอย่าง
@@ -2189,7 +2600,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                 type="button"
                 disabled={isSubmitting}
                 onClick={handleSaveAsDraft}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 rounded-lg transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-[#D97706] bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />
                 บันทึกร่าง
@@ -2203,12 +2614,12 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                 disabled={isSubmitting}
                 title={isSubmitting ? submissionStageLabel || 'กำลังบันทึกเอกสาร...' : undefined}
                 onClick={() => handleRequestIssue(false)}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 border-2 border-blue-600 hover:bg-blue-50 dark:hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-bold text-white bg-[#059669] hover:bg-emerald-700 rounded-xl shadow-sm shadow-emerald-600/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isSubmitting ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                  <Loader2 className="w-4 h-4 animate-spin text-white" />
                 ) : (
-                  <CheckCircle2 className="w-4 h-4 text-blue-600" />
+                  <CheckCircle2 className="w-4 h-4 text-white" />
                 )}
                 {isSubmitting ? 'กำลังบันทึก...' : 'บันทึกและออกเอกสาร'}
               </button>
@@ -2219,7 +2630,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                 disabled={isSubmitting}
                 title={isSubmitting ? submissionStageLabel || 'กำลังดำเนินการ...' : undefined}
                 onClick={() => handleRequestIssue(true)}
-                className="inline-flex items-center gap-1.5 px-6 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="inline-flex items-center gap-1.5 px-6 py-2.5 text-xs font-bold text-white bg-[#2563EB] hover:bg-blue-700 rounded-xl shadow-sm shadow-blue-600/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isSubmitting ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -2233,6 +2644,328 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
         </div>
       </section>
 
+      {/* Inline Edit Customer Modal */}
+      {editingMasterCustomer && editCustForm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-lg w-full p-5 space-y-3 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-slate-900">แก้ไขข้อมูลลูกค้า</h4>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingMasterCustomer(null);
+                  setEditCustForm(null);
+                }}
+                className="p-1 text-slate-500 hover:text-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {editCustError && (
+              <div className="p-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded">
+                {editCustError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">ประเภท</label>
+                <select
+                  value={editCustForm.customerType}
+                  onChange={(e) =>
+                    setEditCustForm((p) =>
+                      p ? { ...p, customerType: e.target.value as CustomerType } : p
+                    )
+                  }
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                >
+                  <option value="INDIVIDUAL">บุคคลธรรมดา</option>
+                  <option value="ORGANIZATION">นิติบุคคล</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">ชื่อ-นามสกุล / ผู้ติดต่อ</label>
+                <input
+                  type="text"
+                  value={editCustForm.name}
+                  onChange={(e) =>
+                    setEditCustForm((p) => (p ? { ...p, name: e.target.value } : p))
+                  }
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">ชื่อบริษัท / ร้านค้า</label>
+                <input
+                  type="text"
+                  value={editCustForm.companyName}
+                  onChange={(e) =>
+                    setEditCustForm((p) => (p ? { ...p, companyName: e.target.value } : p))
+                  }
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">เบอร์โทรศัพท์</label>
+                <input
+                  type="text"
+                  value={editCustForm.phone}
+                  onChange={(e) =>
+                    setEditCustForm((p) =>
+                      p ? { ...p, phone: sanitizePhoneInput(e.target.value) } : p
+                    )
+                  }
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">เลขประจำตัวผู้เสียภาษี</label>
+                <input
+                  type="text"
+                  value={editCustForm.taxId}
+                  onChange={(e) =>
+                    setEditCustForm((p) =>
+                      p ? { ...p, taxId: sanitizeTaxIdInput(e.target.value) } : p
+                    )
+                  }
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">สำนักงาน/สาขา</label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={editCustForm.branchType}
+                    onChange={(e) =>
+                      setEditCustForm((p) =>
+                        p ? { ...p, branchType: e.target.value as BranchType } : p
+                      )
+                    }
+                    className="flex-1 px-2 py-1.5 border border-slate-300 rounded-lg"
+                  >
+                    <option value="HEAD_OFFICE">สำนักงานใหญ่</option>
+                    <option value="BRANCH">สาขา</option>
+                  </select>
+                  {editCustForm.branchType === 'BRANCH' && (
+                    <input
+                      type="text"
+                      value={editCustForm.branchCode}
+                      onChange={(e) =>
+                        setEditCustForm((p) =>
+                          p
+                            ? { ...p, branchCode: e.target.value.replace(/[^0-9]/g, '').slice(0, 5) }
+                            : p
+                        )
+                      }
+                      className="w-20 px-2 py-1.5 border border-slate-300 rounded-lg font-mono"
+                    />
+                  )}
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">ที่อยู่</label>
+                <textarea
+                  rows={2}
+                  value={editCustForm.address}
+                  onChange={(e) =>
+                    setEditCustForm((p) => (p ? { ...p, address: e.target.value } : p))
+                  }
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingMasterCustomer(null);
+                  setEditCustForm(null);
+                }}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-700"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!editCustForm.name.trim() && !editCustForm.companyName.trim()) {
+                    setEditCustError('กรุณากรอกชื่อลูกค้าหรือชื่อบริษัท');
+                    return;
+                  }
+                  if (editCustForm.taxId && !isValidThaiTaxIdFormat(editCustForm.taxId)) {
+                    setEditCustError('เลขประจำตัวผู้เสียภาษีอากรต้องครบ 13 หลัก');
+                    return;
+                  }
+                  const updated = await onSaveCustomer({
+                    id: editingMasterCustomer.id,
+                    customerType: editCustForm.customerType,
+                    name: editCustForm.name.trim() || editCustForm.companyName.trim(),
+                    companyName: editCustForm.companyName.trim() || undefined,
+                    taxId: normalizeTaxIdDigits(editCustForm.taxId) || undefined,
+                    branchType: editCustForm.branchType,
+                    branchCode:
+                      editCustForm.branchType === 'BRANCH'
+                        ? editCustForm.branchCode.trim() || '00001'
+                        : '00000',
+                    address: editCustForm.address.trim() || undefined,
+                    phone: sanitizePhoneInput(editCustForm.phone) || undefined,
+                  });
+                  if (selectedCustomerId === updated.id) {
+                    handleApplyCustomer(updated);
+                  }
+                  setEditingMasterCustomer(null);
+                  setEditCustForm(null);
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+              >
+                บันทึกการแก้ไข
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Delete Customer Confirmation Modal */}
+      {deletingMasterCustomer && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-5 space-y-3 shadow-xl">
+            <h4 className="text-sm font-bold text-slate-900">ยืนยันลบข้อมูลลูกค้าถาวร</h4>
+            <p className="text-xs text-slate-600">
+              ต้องการลบลูกค้า &ldquo;{deletingMasterCustomer.companyName || deletingMasterCustomer.name}&rdquo; ออกจากฐานข้อมูลถาวรใช่หรือไม่?
+              เอกสารที่ออกไปแล้วจะยังเก็บสำเนาผู้ซื้อและไฟล์ PDF ไว้อย่างครบถ้วน
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeletingMasterCustomer(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-700"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = deletingMasterCustomer.id;
+                  setDeletingMasterCustomer(null);
+                  const res = await onDeleteCustomer?.(id);
+                  if (res?.ok && selectedCustomerId === id) {
+                    setSelectedCustomerId('');
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> ยืนยันลบถาวร
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Before / After Diff & Reason Modal for Editing Draft or Issued Document Correction */}
+      {editDiffModal && initialRelationContext?.sourceDocument && (() => {
+        const beforeDoc = initialRelationContext.sourceDocument;
+        const afterDoc = buildDocumentPayload();
+        const diffs = buildDocumentSnapshotDiff(beforeDoc, afterDoc);
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl max-w-xl w-full border border-slate-200 shadow-xl overflow-hidden">
+              <div className="px-5 py-4 bg-blue-50 border-b border-blue-200 flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-sm text-blue-950">
+                    {editDiffModal.kind === 'DRAFT'
+                      ? `ยืนยันแก้ไขฉบับร่าง ${beforeDoc.documentNumber}`
+                      : `ยืนยัน${correctionAction === 'CREDIT_NOTE' ? 'ออกใบลดหนี้' : correctionAction === 'DEBIT_NOTE' ? 'ออกใบเพิ่มหนี้' : 'ออกเอกสารทดแทน'} อ้างอิง ${beforeDoc.documentNumber}`}
+                  </h3>
+                  <p className="text-[11px] text-blue-800 mt-0.5">
+                    ตรวจสอบเปรียบเทียบข้อมูลเดิมและข้อมูลใหม่ก่อนบันทึก
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditDiffModal(null)}
+                  className="text-blue-500 hover:text-blue-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-5 space-y-4">
+                {diffs.length === 0 ? (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
+                    ไม่พบความเปลี่ยนแปลงของฟิลด์หลักจากเอกสารต้นฉบับ
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 rounded-lg overflow-hidden max-h-56 overflow-y-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                        <tr>
+                          <th className="py-2 px-3">รายการข้อมูล</th>
+                          <th className="py-2 px-3 text-rose-700">ข้อมูลเดิม</th>
+                          <th className="py-2 px-3 text-emerald-700">ข้อมูลใหม่</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {diffs.map((d) => (
+                          <tr key={d.key}>
+                            <td className="py-2 px-3 font-medium text-slate-700">{d.labelTh}</td>
+                            <td className="py-2 px-3 text-slate-600 break-words">{d.before}</td>
+                            <td className="py-2 px-3 font-semibold text-emerald-800 break-words">{d.after}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    เหตุผลการแก้ไข *
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={editDiffModal.reason}
+                    onChange={(e) => setEditDiffModal({ ...editDiffModal, reason: e.target.value })}
+                    placeholder="ระบุเหตุผลการแก้ไขเอกสาร"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditDiffModal(null)}
+                    className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-50"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!editDiffModal.reason.trim() || isSubmitting}
+                    onClick={() => {
+                      if (editDiffModal.kind === 'DRAFT') {
+                        commitDraftEditWithReason(editDiffModal.reason);
+                      } else {
+                        const confirmedReason = editDiffModal.reason.trim();
+                        const openPrint = Boolean(editDiffModal.openPrintAfter);
+                        setAdjustmentReason(confirmedReason);
+                        setEditDiffModal(null);
+                        setPendingConfirmation(null);
+                        void handleConfirmIssue({
+                          reasonOverride: confirmedReason,
+                          openPrintAfterOverride: openPrint,
+                        });
+                      }
+                    }}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold disabled:opacity-50"
+                  >
+                    {editDiffModal.kind === 'DRAFT' ? 'บันทึกการแก้ไขฉบับร่าง' : 'ยืนยันดำเนินการตามหลักภาษี'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Pre-Issuance Thai Confirmation Dialog */}
       {pendingConfirmation && (
         <IssueConfirmationDialog
@@ -2243,7 +2976,18 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
           onCancel={() => {
             if (!isSubmitting) setPendingConfirmation(null);
           }}
-          onConfirm={handleConfirmIssue}
+          onConfirm={() => {
+            if (isEditIssuedCorrection && initialRelationContext?.sourceDocument) {
+              setEditDiffModal({
+                kind: 'ISSUED_CORRECTION',
+                reason: adjustmentReason.trim() || 'แก้ไขข้อมูลเอกสารออกฉบับทดแทน',
+                openPrintAfter: pendingConfirmation.openPrintAfter,
+              });
+              setPendingConfirmation(null);
+              return;
+            }
+            void handleConfirmIssue();
+          }}
         />
       )}
     </div>

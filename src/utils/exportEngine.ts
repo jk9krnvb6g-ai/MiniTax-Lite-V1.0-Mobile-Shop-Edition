@@ -39,7 +39,7 @@ export async function generateSalesVatWorkbookBuffer(
   periodLabel: string
 ): Promise<ArrayBuffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'MiniTax Lite V1.1 — Simple Mobile Shop Edition';
+  wb.creator = 'MiniTax Lite V2.0 — Simple Mobile Shop Edition';
   wb.created = new Date();
 
   const ws = wb.addWorksheet('รายงานภาษีขาย');
@@ -135,7 +135,7 @@ export async function generateDocumentRegisterWorkbookBuffer(
   periodLabel: string
 ): Promise<ArrayBuffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'MiniTax Lite V1.1 — Simple Mobile Shop Edition';
+  wb.creator = 'MiniTax Lite V2.0 — Simple Mobile Shop Edition';
   wb.created = new Date();
 
   const ws = wb.addWorksheet('ทะเบียนเอกสาร');
@@ -198,7 +198,7 @@ export async function generatePurchaseVatWorkbookBuffer(
   periodLabel: string
 ): Promise<ArrayBuffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'MiniTax Lite V1.1 — Simple Mobile Shop Edition';
+  wb.creator = 'MiniTax Lite V2.0 — Simple Mobile Shop Edition';
   const ws = wb.addWorksheet('รายงานภาษีซื้อ');
 
   ws.addRow([`รายงานภาษีซื้อ — ${settings.legalName || settings.shopName}`]);
@@ -685,7 +685,7 @@ export async function generateBulkDocumentsPdfZipBlob(params: {
   const activeLayout = params.layout || settings.printLayout || DEFAULT_PRINT_LAYOUT;
   const zip = new JSZip();
   const manifestLines: string[] = [
-    `MiniTax Lite V1.1 — PDF Batch Archive`,
+    `MiniTax Lite V2.0 — PDF Batch Archive`,
     `GeneratedAt: ${new Date().toISOString()}`,
     `TotalDocuments: ${documents.length}`,
     `Layout: ${activeLayout}`,

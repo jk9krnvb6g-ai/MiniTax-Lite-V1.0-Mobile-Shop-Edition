@@ -426,7 +426,7 @@ function buildPdfDocumentFromPlannedSheets(params: {
   objects[1] = `2 0 obj\n<< /Type /Pages /Kids [${pageKidsRefs.join(' ')}] /Count ${pageCount} >>\nendobj\n`;
   objects[2] = `3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n`;
   objects[3] = `4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>\nendobj\n`;
-  objects[4] = `${infoObjNum} 0 obj\n<< /Title ${titleHex} /Subject ${subjectHex} /Producer (MiniTax Lite V1.1) >>\nendobj\n`;
+  objects[4] = `${infoObjNum} 0 obj\n<< /Title ${titleHex} /Subject ${subjectHex} /Producer (MiniTax Lite V2.0) >>\nendobj\n`;
 
   let pdf = '%PDF-1.4\n';
   const offsets: number[] = [0];
@@ -579,7 +579,7 @@ export async function generateBulkDocumentPdfBytes(
   const lastDoc = docs[docs.length - 1];
   const bytes = buildPdfDocumentFromPlannedSheets({
     sheets,
-    title: `MiniTax Lite V1.1 Batch PDF (${docs.length} Documents - ${spec.labelTh})`,
+    title: `MiniTax Lite V2.0 Batch PDF (${docs.length} Documents - ${spec.labelTh})`,
     subject: `${docs[0].sellerSnapshot.shopName} | ${firstDoc.documentNumber} - ${lastDoc.documentNumber} (${docs.length} เอกสาร, ${sheets.length} แผ่น)`,
   });
 

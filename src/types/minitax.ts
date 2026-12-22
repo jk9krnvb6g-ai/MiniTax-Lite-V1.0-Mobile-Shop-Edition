@@ -2,6 +2,52 @@ export type DocumentType = 'TAX' | 'STAX' | 'REC' | 'TR' | 'CN' | 'DN';
 
 export type DocumentStatus = 'DRAFT' | 'ISSUED' | 'CANCELLED' | 'REPLACED';
 
+export type DocumentHistoryFilter =
+  | 'ISSUED'
+  | 'CANCELLED'
+  | 'DELETED'
+  | 'DRAFT'
+  | 'REPLACED'
+  | 'ALL';
+
+export type BulkDocumentOperation = 'CANCEL' | 'SOFT_DELETE' | 'RESTORE';
+
+export type DocumentAuditAction =
+  | 'CREATE'
+  | 'ISSUE'
+  | 'EDIT'
+  | 'CANCEL'
+  | 'SOFT_DELETE'
+  | 'RESTORE'
+  | 'REPLACE'
+  | 'PRINT'
+  | 'EXPORT_PDF';
+
+export interface BulkActionEligibilityReport {
+  operation: BulkDocumentOperation;
+  totalCount: number;
+  eligibleIds: string[];
+  ineligible: Array<{ id: string; documentNumber: string; reasonTh: string }>;
+}
+
+export interface BulkDocumentActionResult {
+  ok: boolean;
+  totalCount: number;
+  succeededIds: string[];
+  ineligible: Array<{ id: string; documentNumber: string; reasonTh: string }>;
+  messageTh: string;
+}
+
+export interface DocumentEditOptions {
+  editReason?: string;
+  previousSnapshot?: Record<string, unknown>;
+}
+
+export interface ReplaceDocumentOptions {
+  replaceOriginalDocumentId?: string;
+  replacementReason?: string;
+}
+
 export type PricingMode = 'INCLUSIVE' | 'EXCLUSIVE';
 
 export type TaxTreatment = 'STANDARD' | 'ZERO_RATED' | 'EXEMPT';
@@ -281,11 +327,17 @@ export interface FinancialDocument {
   originalAmountSatang?: number;
   correctedAmountSatang?: number;
   differenceAmountSatang?: number;
-  // Cancellation info
+  // Cancellation info (tax status stays CANCELLED)
   cancelledAt?: string;
+  cancelledBy?: string;
   cancellationReason?: string;
   replacedByDocumentId?: string;
   replacedByDocumentNumber?: string;
+  // Soft deletion info (strictly separated from business/tax status)
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  deletedReason?: string;
   notes?: string;
   templateVersion: string;
   archivedPdfPath?: string;
@@ -335,13 +387,62 @@ export interface SequenceRecord {
   updatedAt: string;
 }
 
+export type MasterSuggestionCategory =
+  | 'PRODUCT_NAME'
+  | 'BRAND'
+  | 'MODEL'
+  | 'RAM'
+  | 'STORAGE'
+  | 'COLOR'
+  | 'WARRANTY';
+
+export interface MasterSuggestion {
+  id: string;
+  category: MasterSuggestionCategory;
+  value: string;
+  normalizedValue: string;
+  parentBrand?: string;
+  normalizedParentBrand?: string;
+  defaultCategory?: ProductCategory;
+  defaultUnitPriceSatang?: number;
+  usageCount: number;
+  lastUsedAt?: string;
+  isSeed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaveSuggestionInput {
+  id?: string;
+  category: MasterSuggestionCategory;
+  value: string;
+  parentBrand?: string;
+  defaultCategory?: ProductCategory;
+  defaultUnitPriceSatang?: number;
+}
+
+export interface SuggestionMutationResult {
+  ok: boolean;
+  suggestion?: MasterSuggestion;
+  duplicateWith?: MasterSuggestion;
+  messageTh: string;
+}
+
 export interface AuditLogRecord {
   id: string;
   action: string;
-  entityType: 'DOCUMENT' | 'CUSTOMER' | 'PURCHASE_VAT' | 'SETTINGS' | 'BACKUP' | 'RESTORE' | 'UPDATE' | 'DATABASE';
+  entityType: 'DOCUMENT' | 'CUSTOMER' | 'PURCHASE_VAT' | 'SETTINGS' | 'BACKUP' | 'RESTORE' | 'UPDATE' | 'DATABASE' | 'MASTER_DATA';
   entityId: string;
   timestamp: string;
   details: string;
+  documentId?: string;
+  documentNumber?: string;
+  operatorInfo?: string;
+  reason?: string;
+  previousValues?: Record<string, unknown> | null;
+  newValues?: Record<string, unknown> | null;
+  relatedDocumentId?: string;
+  applicationVersion?: string;
 }
 
 export interface DatabaseProfileInfo {
@@ -434,10 +535,36 @@ export interface IMiniTaxRepository {
   saveSettings(settings: Partial<ShopSettings>): ShopSettings;
   getCustomers(): Customer[];
   saveCustomer(customer: Omit<Customer, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Customer;
+  deleteCustomer(customerId: string): { ok: boolean; deletedId: string; messageTh: string };
+  mergeCustomers(primaryCustomerId: string, duplicateCustomerIds: string[]): { ok: boolean; primaryCustomer: Customer; deletedIds: string[]; messageTh: string };
+  getMasterSuggestions(category?: MasterSuggestionCategory): MasterSuggestion[];
+  saveMasterSuggestion(input: SaveSuggestionInput): SuggestionMutationResult;
+  renameMasterSuggestion(id: string, newValue: string, parentBrand?: string): SuggestionMutationResult;
+  deleteMasterSuggestion(id: string): { ok: boolean; deletedId: string; messageTh: string };
+  mergeMasterSuggestions(sourceId: string, targetId: string): SuggestionMutationResult;
   getDocuments(): FinancialDocument[];
-  saveDraftDocument(doc: FinancialDocument): FinancialDocument;
-  issueDocument(doc: Omit<FinancialDocument, 'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'> & { id?: string }): FinancialDocument;
-  cancelDocument(documentId: string, reason: string): FinancialDocument;
+  saveDraftDocument(doc: FinancialDocument, options?: DocumentEditOptions): FinancialDocument;
+  deleteDraftDocument(documentId: string): { ok: boolean; deletedId: string; messageTh: string };
+  issueDocument(
+    doc: Omit<FinancialDocument, 'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'> & { id?: string },
+    options?: ReplaceDocumentOptions
+  ): FinancialDocument;
+  cancelDocument(documentId: string, reason: string, detail?: string): FinancialDocument;
+  softDeleteDocument(documentId: string, reason: string): FinancialDocument;
+  restoreDocument(documentId: string, reason: string): FinancialDocument;
+  bulkCancelDocuments(documentIds: string[], reason: string, detail?: string): BulkDocumentActionResult;
+  bulkSoftDeleteDocuments(documentIds: string[], reason: string): BulkDocumentActionResult;
+  bulkRestoreDocuments(documentIds: string[], reason: string): BulkDocumentActionResult;
+  recordDocumentAuditEvent(input: {
+    documentId: string;
+    documentNumber?: string;
+    action: DocumentAuditAction;
+    reason?: string;
+    details?: string;
+    previousValues?: Record<string, unknown> | null;
+    newValues?: Record<string, unknown> | null;
+    relatedDocumentId?: string;
+  }): AuditLogRecord;
   getPurchaseVatRecords(): PurchaseVatRecord[];
   savePurchaseVatRecord(record: Omit<PurchaseVatRecord, 'id' | 'createdAt'> & { id?: string }): PurchaseVatRecord;
   getSequences(): SequenceRecord[];

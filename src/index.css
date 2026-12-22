@@ -3,17 +3,98 @@
 
 @layer base {
   :root {
-    --font-sans: 'Sarabun', 'Noto Sans Thai', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --font-sans: 'Sarabun', 'Noto Sans Thai', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'Cascadia Mono', 'Consolas', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* HOTFIX #06.3 — DESIGN LOCK TOKENS */
+    --mt-primary: #2563EB;
+    --mt-primary-hover: #1D4ED8;
+    --mt-sidebar: #0B2860;
+    --mt-sidebar-deep: #071C47;
+    --mt-sidebar-hover: rgba(255, 255, 255, 0.10);
+    --mt-bg: #F1F5F9;
+    --mt-surface: #FFFFFF;
+    --mt-success: #059669;
+    --mt-warning: #D97706;
+    --mt-danger: #DC2626;
+    --mt-delete: #EA580C;
+    --mt-purple: #7C3AED;
+    --mt-cyan: #0891B2;
+    --mt-text: #0F172A;
+    --mt-text-secondary: #64748B;
+    --mt-border: #E2E8F0;
+    --mt-shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --mt-shadow-elevated: 0 10px 25px -5px rgba(11, 40, 96, 0.12), 0 4px 10px -4px rgba(15, 23, 42, 0.06);
   }
 
+  html,
   body {
+    background-color: var(--mt-bg);
+    color: var(--mt-text);
     font-family: var(--font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--mt-primary);
+    outline-offset: 1px;
+  }
+}
+
+.mt-card {
+  background-color: var(--mt-surface);
+  border: 1px solid var(--mt-border);
+  border-radius: 0.875rem;
+  box-shadow: var(--mt-shadow-card);
+}
+
+.mt-sidebar-bg {
+  background: linear-gradient(180deg, #0B2860 0%, #092152 60%, #071A40 100%);
+}
+
+.mt-stat-blue {
+  background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+}
+
+.mt-stat-emerald {
+  background: linear-gradient(135deg, #059669 0%, #047857 100%);
+}
+
+.mt-stat-cyan {
+  background: linear-gradient(135deg, #0891B2 0%, #0E7490 100%);
+}
+
+.mt-stat-purple {
+  background: linear-gradient(135deg, #7C3AED 0%, #6D28D9 100%);
+}
+
+.mt-stat-amber {
+  background: linear-gradient(135deg, #D97706 0%, #B45309 100%);
+}
+
+.mt-stat-red {
+  background: linear-gradient(135deg, #DC2626 0%, #B91C1C 100%);
+}
+
+.mt-stat-orange {
+  background: linear-gradient(135deg, #EA580C 0%, #C2410C 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
   }
 }
 

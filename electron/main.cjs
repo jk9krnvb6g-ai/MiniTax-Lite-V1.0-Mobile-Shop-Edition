@@ -1,5 +1,5 @@
 /**
- * MiniTax Lite V1.1 — Simple Mobile Shop Edition (SAM-DEV V1.3 Desktop Adaptation)
+ * MiniTax Lite V2.0 — Simple Mobile Shop Edition (SAM-DEV V1.3 Desktop Adaptation)
  * Production Windows Desktop Main Process (Electron + Native SQLite WAL + Safe Migration + PDF Archiver)
  *
  * Canonical Portable Directory Structure:
@@ -380,7 +380,7 @@ function initSqliteDatabase(dirs, options = {}) {
         .get()
     );
     const existingMeta = hasMetaTable
-      ? candidateDb.prepare('SELECT schema_version FROM app_metadata LIMIT 1').get()
+      ? candidateDb.prepare('SELECT schema_version, application_version FROM app_metadata LIMIT 1').get()
       : null;
     const isUpToDateFastSchema =
       hasMetaTable &&
@@ -389,11 +389,29 @@ function initSqliteDatabase(dirs, options = {}) {
       Number(existingMeta.schema_version || 0) >= maintenance.MINITAX_SCHEMA_VERSION;
 
     if (isUpToDateFastSchema && !options.fullSchemaSync) {
-      // Ensure composite query indexes exist on upgraded/existing v2 databases without re-running full DDL
+      // Ensure composite query indexes and master_suggestions tables/flags exist without re-running full DDL
       candidateDb.exec(
         'CREATE INDEX IF NOT EXISTS idx_documents_issue_created ON documents(issue_date DESC, created_at DESC);' +
           'CREATE INDEX IF NOT EXISTS idx_document_items_doc_line ON document_items(document_id, line_number ASC);'
       );
+      if (typeof maintenance.ensureMasterDataTablesAndSeed === 'function') {
+        maintenance.ensureMasterDataTablesAndSeed(candidateDb);
+      }
+      if (typeof maintenance.ensureSoftDeleteAndAuditColumns === 'function') {
+        maintenance.ensureSoftDeleteAndAuditColumns(candidateDb);
+      }
+      if (String(existingMeta.application_version || '') !== maintenance.MINITAX_APP_VERSION) {
+        const upgradeStamp = new Date().toISOString();
+        candidateDb
+          .prepare('UPDATE app_metadata SET application_version = ?')
+          .run(maintenance.MINITAX_APP_VERSION);
+        maintenance.appendMaintenanceLog(
+          dirs.root,
+          'INFO',
+          'APP_VERSION_UPGRADE',
+          `บันทึกการอัปเกรดโปรแกรมจาก v${existingMeta.application_version || 'unknown'} เป็น v${maintenance.MINITAX_APP_VERSION} โดยคง Database UUID และ Schema v${existingMeta.schema_version} เดิมครบถ้วน (${upgradeStamp})`
+        );
+      }
       currentSchemaVersion = Number(existingMeta.schema_version || maintenance.MINITAX_SCHEMA_VERSION);
       if (profiler) profiler.record('Database Migration', 0);
     } else if (hasMetaTable && hasDocsTable) {
@@ -771,6 +789,448 @@ function saveCustomerToDb(db, customerInput) {
   };
 }
 
+function deleteCustomerFromDb(db, customerId) {
+  const cleanId = String(customerId || '').trim();
+  if (!cleanId) {
+    return { ok: false, deletedId: '', messageTh: 'ไม่สามารถลบข้อมูลได้' };
+  }
+  const tx = db.transaction(() => {
+    const existing = db.prepare('SELECT id FROM customers WHERE id = ? LIMIT 1').get(cleanId);
+    if (!existing) {
+      throw new Error('ไม่พบข้อมูลลูกค้าที่ต้องการลบ');
+    }
+    // Hard delete customer ONLY; NEVER cascade-delete financial documents or alter issued snapshots
+    const info = db.prepare('DELETE FROM customers WHERE id = ?').run(cleanId);
+    if (!info || info.changes < 1) {
+      throw new Error('ไม่สามารถลบข้อมูลลูกค้าได้');
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'HARD_DELETE_CUSTOMER', 'CUSTOMER', ?, ?, 'DESKTOP', ?)`
+    ).run(createAuditLogId(), cleanId, nowIso, `ลบข้อมูลลูกค้าถาวร (ID: ${cleanId})`);
+    return { ok: true, deletedId: cleanId, messageTh: 'ลบข้อมูลสำเร็จ' };
+  });
+  return tx();
+}
+
+function mergeCustomersInDb(db, primaryCustomerId, duplicateCustomerIds) {
+  const primaryId = String(primaryCustomerId || '').trim();
+  const dupIds = Array.from(
+    new Set((duplicateCustomerIds || []).map((x) => String(x || '').trim()).filter((x) => x && x !== primaryId))
+  );
+  if (!primaryId || dupIds.length === 0) {
+    throw new Error('กรุณาเลือกลูกค้าหลักและลูกค้าซ้ำที่ต้องการรวม');
+  }
+  const tx = db.transaction(() => {
+    const primary = db.prepare('SELECT * FROM customers WHERE id = ? LIMIT 1').get(primaryId);
+    if (!primary) {
+      throw new Error('ไม่พบข้อมูลลูกค้าหลักที่เลือก');
+    }
+    const nowIso = new Date().toISOString();
+    const deletedIds = [];
+    // Only update DRAFT documents' buyer_snapshot.customerId; NEVER modify ISSUED/CANCELLED/REPLACED snapshots
+    const draftRows = db
+      .prepare("SELECT id, buyer_snapshot_json FROM documents WHERE status = 'DRAFT'")
+      .all();
+    const updateDraftStmt = db.prepare(
+      'UPDATE documents SET buyer_snapshot_json = ?, updated_at = ? WHERE id = ?'
+    );
+    const deleteStmt = db.prepare('DELETE FROM customers WHERE id = ?');
+
+    for (const dupId of dupIds) {
+      const exists = db.prepare('SELECT id FROM customers WHERE id = ? LIMIT 1').get(dupId);
+      if (!exists) continue;
+      for (const draft of draftRows) {
+        try {
+          const snap = JSON.parse(draft.buyer_snapshot_json || '{}');
+          if (snap.customerId === dupId) {
+            snap.customerId = primaryId;
+            updateDraftStmt.run(JSON.stringify(snap), nowIso, draft.id);
+          }
+        } catch {
+          // Skip malformed draft snapshot
+        }
+      }
+      const res = deleteStmt.run(dupId);
+      if (res && res.changes > 0) {
+        deletedIds.push(dupId);
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'MERGE_CUSTOMERS', 'CUSTOMER', ?, ?, 'DESKTOP', ?)`
+    ).run(
+      createAuditLogId(),
+      primaryId,
+      nowIso,
+      `รวมข้อมูลลูกค้าซ้ำ ${deletedIds.length} รายการเข้าสู่รายการหลัก (ID: ${primaryId})`
+    );
+
+    return {
+      ok: true,
+      primaryCustomer: {
+        id: primary.id,
+        customerType: primary.customer_type,
+        name: primary.name,
+        companyName: primary.company_name || undefined,
+        taxId: primary.tax_id || undefined,
+        address: primary.address || undefined,
+        branchType: primary.branch_type || 'HEAD_OFFICE',
+        branchCode: primary.branch_code || '00000',
+        phone: primary.phone || undefined,
+        email: primary.email || undefined,
+        notes: primary.notes || undefined,
+        createdAt: primary.created_at,
+        updatedAt: primary.updated_at
+      },
+      deletedIds,
+      messageTh: 'รวมข้อมูลสำเร็จ'
+    };
+  });
+  return tx();
+}
+
+const ALLOWED_SUGGESTION_CATEGORIES = new Set([
+  'PRODUCT_NAME',
+  'BRAND',
+  'MODEL',
+  'RAM',
+  'STORAGE',
+  'COLOR',
+  'WARRANTY'
+]);
+
+function mapSuggestionRow(r) {
+  return {
+    id: r.id,
+    category: r.category,
+    value: r.value,
+    normalizedValue: r.normalized_value,
+    parentBrand: r.parent_brand || '',
+    normalizedParentBrand: r.normalized_parent_brand || '',
+    defaultCategory: r.default_category || undefined,
+    defaultUnitPriceSatang: r.default_unit_price_satang != null ? Number(r.default_unit_price_satang) : undefined,
+    usageCount: Number(r.usage_count || 0),
+    lastUsedAt: r.last_used_at || undefined,
+    isSeed: Boolean(r.is_seed),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+}
+
+function readMasterSuggestionsFromDb(db, category = null) {
+  if (!db) return [];
+  if (category && ALLOWED_SUGGESTION_CATEGORIES.has(category)) {
+    const rows = db
+      .prepare(
+        `SELECT * FROM master_suggestions
+         WHERE category = ?
+         ORDER BY usage_count DESC, COALESCE(last_used_at, '') DESC, value COLLATE NOCASE ASC`
+      )
+      .all(category);
+    return rows.map(mapSuggestionRow);
+  }
+  const rows = db
+    .prepare(
+      `SELECT * FROM master_suggestions
+       ORDER BY category ASC, usage_count DESC, COALESCE(last_used_at, '') DESC, value COLLATE NOCASE ASC`
+    )
+    .all();
+  return rows.map(mapSuggestionRow);
+}
+
+function readAppFlagsFromDb(db) {
+  if (!db) return [];
+  try {
+    return db.prepare('SELECT flag_key, flag_value, updated_at FROM app_flags').all();
+  } catch {
+    return [];
+  }
+}
+
+function saveMasterSuggestionToDb(db, input) {
+  const category = String(input?.category || '').trim().toUpperCase();
+  const value = maintenance.cleanSuggestionText(input?.value);
+  const normVal = maintenance.normalizeSuggestionText(value);
+  const parentBrand = category === 'MODEL' ? maintenance.cleanSuggestionText(input?.parentBrand) : '';
+  const normParent = category === 'MODEL' ? maintenance.normalizeSuggestionText(parentBrand) : '';
+
+  if (!ALLOWED_SUGGESTION_CATEGORIES.has(category) || !normVal) {
+    return { ok: false, messageTh: 'ไม่สามารถบันทึกข้อมูลได้' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const existingByKey = db
+    .prepare(
+      `SELECT * FROM master_suggestions
+       WHERE category = ? AND normalized_parent_brand = ? AND normalized_value = ? LIMIT 1`
+    )
+    .get(category, normParent, normVal);
+
+  if (existingByKey && (!input.id || existingByKey.id !== input.id)) {
+    return {
+      ok: false,
+      duplicateWith: mapSuggestionRow(existingByKey),
+      messageTh: 'พบข้อมูลซ้ำ'
+    };
+  }
+
+  const isUpdate = Boolean(input.id && db.prepare('SELECT id FROM master_suggestions WHERE id = ?').get(input.id));
+  const id = input.id || `sug-${category.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+  if (isUpdate) {
+    db.prepare(
+      `UPDATE master_suggestions
+       SET value = ?, normalized_value = ?, parent_brand = ?, normalized_parent_brand = ?,
+           default_category = COALESCE(?, default_category),
+           default_unit_price_satang = COALESCE(?, default_unit_price_satang),
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      value,
+      normVal,
+      parentBrand,
+      normParent,
+      input.defaultCategory || null,
+      input.defaultUnitPriceSatang != null ? Number(input.defaultUnitPriceSatang) : null,
+      nowIso,
+      id
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO master_suggestions (
+        id, category, value, normalized_value, parent_brand, normalized_parent_brand,
+        default_category, default_unit_price_satang, usage_count, last_used_at, is_seed, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, ?, ?)`
+    ).run(
+      id,
+      category,
+      value,
+      normVal,
+      parentBrand,
+      normParent,
+      input.defaultCategory || null,
+      input.defaultUnitPriceSatang != null ? Number(input.defaultUnitPriceSatang) : null,
+      nowIso,
+      nowIso
+    );
+  }
+
+  db.prepare(
+    `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+     VALUES (?, ?, 'MASTER_DATA', ?, ?, 'DESKTOP', ?)`
+  ).run(
+    createAuditLogId(),
+    isUpdate ? 'UPDATE_SUGGESTION' : 'CREATE_SUGGESTION',
+    id,
+    nowIso,
+    `${isUpdate ? 'แก้ไข' : 'เพิ่ม'}ข้อมูลแนะนำ (${category}): ${value}`
+  );
+
+  const saved = db.prepare('SELECT * FROM master_suggestions WHERE id = ? LIMIT 1').get(id);
+  return {
+    ok: true,
+    suggestion: mapSuggestionRow(saved),
+    messageTh: isUpdate ? 'แก้ไขข้อมูลสำเร็จ' : 'เพิ่มข้อมูลสำเร็จ'
+  };
+}
+
+function renameMasterSuggestionInDb(db, id, newValue, parentBrandOverride = undefined) {
+  const cleanId = String(id || '').trim();
+  const existing = db.prepare('SELECT * FROM master_suggestions WHERE id = ? LIMIT 1').get(cleanId);
+  if (!existing) {
+    return { ok: false, messageTh: 'ไม่สามารถบันทึกข้อมูลได้' };
+  }
+  const value = maintenance.cleanSuggestionText(newValue);
+  const normVal = maintenance.normalizeSuggestionText(value);
+  if (!normVal) {
+    return { ok: false, messageTh: 'ไม่สามารถบันทึกข้อมูลได้' };
+  }
+  const parentBrand =
+    existing.category === 'MODEL'
+      ? maintenance.cleanSuggestionText(parentBrandOverride !== undefined ? parentBrandOverride : existing.parent_brand)
+      : '';
+  const normParent = existing.category === 'MODEL' ? maintenance.normalizeSuggestionText(parentBrand) : '';
+
+  const collision = db
+    .prepare(
+      `SELECT * FROM master_suggestions
+       WHERE category = ? AND normalized_parent_brand = ? AND normalized_value = ? AND id != ? LIMIT 1`
+    )
+    .get(existing.category, normParent, normVal, cleanId);
+
+  if (collision) {
+    return {
+      ok: false,
+      duplicateWith: mapSuggestionRow(collision),
+      messageTh: 'พบข้อมูลซ้ำ'
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `UPDATE master_suggestions
+     SET value = ?, normalized_value = ?, parent_brand = ?, normalized_parent_brand = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(value, normVal, parentBrand, normParent, nowIso, cleanId);
+
+  db.prepare(
+    `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+     VALUES (?, 'RENAME_SUGGESTION', 'MASTER_DATA', ?, ?, 'DESKTOP', ?)`
+  ).run(createAuditLogId(), cleanId, nowIso, `แก้ไขชื่อรายการแนะนำ (${existing.category}): ${value}`);
+
+  const updated = db.prepare('SELECT * FROM master_suggestions WHERE id = ? LIMIT 1').get(cleanId);
+  return {
+    ok: true,
+    suggestion: mapSuggestionRow(updated),
+    messageTh: 'แก้ไขข้อมูลสำเร็จ'
+  };
+}
+
+function deleteMasterSuggestionFromDb(db, id) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) {
+    return { ok: false, deletedId: '', messageTh: 'ไม่สามารถลบข้อมูลได้' };
+  }
+  const tx = db.transaction(() => {
+    const existing = db.prepare('SELECT id, category FROM master_suggestions WHERE id = ? LIMIT 1').get(cleanId);
+    if (!existing) {
+      throw new Error('ไม่พบรายการที่ต้องการลบ');
+    }
+    const info = db.prepare('DELETE FROM master_suggestions WHERE id = ?').run(cleanId);
+    if (!info || info.changes < 1) {
+      throw new Error('ไม่สามารถลบข้อมูลได้');
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'HARD_DELETE_SUGGESTION', 'MASTER_DATA', ?, ?, 'DESKTOP', ?)`
+    ).run(createAuditLogId(), cleanId, nowIso, `ลบข้อมูลแนะนำถาวร (${existing.category})`);
+    return { ok: true, deletedId: cleanId, messageTh: 'ลบข้อมูลสำเร็จ' };
+  });
+  return tx();
+}
+
+function mergeMasterSuggestionsInDb(db, sourceId, targetId) {
+  const srcId = String(sourceId || '').trim();
+  const tgtId = String(targetId || '').trim();
+  if (!srcId || !tgtId || srcId === tgtId) {
+    return { ok: false, messageTh: 'ไม่สามารถบันทึกข้อมูลได้' };
+  }
+  const tx = db.transaction(() => {
+    const src = db.prepare('SELECT * FROM master_suggestions WHERE id = ? LIMIT 1').get(srcId);
+    const tgt = db.prepare('SELECT * FROM master_suggestions WHERE id = ? LIMIT 1').get(tgtId);
+    if (!src || !tgt || src.category !== tgt.category) {
+      throw new Error('ข้อมูลที่ต้องการรวมไม่ถูกต้อง');
+    }
+    const nowIso = new Date().toISOString();
+    const totalUsage = Number(src.usage_count || 0) + Number(tgt.usage_count || 0);
+    const latestUsed =
+      [src.last_used_at, tgt.last_used_at].filter(Boolean).sort().pop() || null;
+
+    db.prepare(
+      `UPDATE master_suggestions
+       SET usage_count = ?, last_used_at = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(totalUsage, latestUsed, nowIso, tgtId);
+    db.prepare('DELETE FROM master_suggestions WHERE id = ?').run(srcId);
+
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'MERGE_SUGGESTIONS', 'MASTER_DATA', ?, ?, 'DESKTOP', ?)`
+    ).run(createAuditLogId(), tgtId, nowIso, `รวมข้อมูลแนะนำซ้ำ (${tgt.category})`);
+
+    const updated = db.prepare('SELECT * FROM master_suggestions WHERE id = ? LIMIT 1').get(tgtId);
+    return { ok: true, suggestion: mapSuggestionRow(updated), messageTh: 'รวมข้อมูลสำเร็จ' };
+  });
+  return tx();
+}
+
+function upsertLearnedSuggestion(db, category, rawValue, nowIso, opts = {}) {
+  const value = maintenance.cleanSuggestionText(rawValue);
+  const normVal = maintenance.normalizeSuggestionText(value);
+  if (!normVal || !ALLOWED_SUGGESTION_CATEGORIES.has(category)) return;
+  const parentBrand = category === 'MODEL' ? maintenance.cleanSuggestionText(opts.parentBrand) : '';
+  const normParent = category === 'MODEL' ? maintenance.normalizeSuggestionText(parentBrand) : '';
+
+  const existing = db
+    .prepare(
+      `SELECT id FROM master_suggestions
+       WHERE category = ? AND normalized_parent_brand = ? AND normalized_value = ? LIMIT 1`
+    )
+    .get(category, normParent, normVal);
+
+  if (existing) {
+    db.prepare(
+      `UPDATE master_suggestions
+       SET usage_count = usage_count + 1,
+           last_used_at = ?,
+           default_category = COALESCE(?, default_category),
+           default_unit_price_satang = COALESCE(?, default_unit_price_satang),
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      nowIso,
+      opts.defaultCategory || null,
+      opts.defaultUnitPriceSatang != null ? Number(opts.defaultUnitPriceSatang) : null,
+      nowIso,
+      existing.id
+    );
+  } else {
+    const id = `sug-${category.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    db.prepare(
+      `INSERT INTO master_suggestions (
+        id, category, value, normalized_value, parent_brand, normalized_parent_brand,
+        default_category, default_unit_price_satang, usage_count, last_used_at, is_seed, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, ?)`
+    ).run(
+      id,
+      category,
+      value,
+      normVal,
+      parentBrand,
+      normParent,
+      opts.defaultCategory || null,
+      opts.defaultUnitPriceSatang != null ? Number(opts.defaultUnitPriceSatang) : null,
+      nowIso,
+      nowIso,
+      nowIso
+    );
+  }
+}
+
+/**
+ * Smart Learning: Called ONLY when a document is successfully ISSUED.
+ * NEVER learns while typing, on DRAFT, or on failed issuance.
+ * NEVER learns IMEI 1, IMEI 2, or Serial Number.
+ */
+function learnMasterDataFromIssuedDocument(db, items, nowIso) {
+  const ts = nowIso || new Date().toISOString();
+  for (const item of items || []) {
+    if (item.description) {
+      upsertLearnedSuggestion(db, 'PRODUCT_NAME', item.description, ts, {
+        defaultCategory: item.category || undefined,
+        defaultUnitPriceSatang: item.unitPriceSatang != null ? Number(item.unitPriceSatang) : undefined
+      });
+    }
+    for (const dev of item.devices || []) {
+      // Strictly exclude IMEI 1, IMEI 2, and Serial Number
+      if (dev.brand) upsertLearnedSuggestion(db, 'BRAND', dev.brand, ts);
+      if (dev.model) {
+        upsertLearnedSuggestion(db, 'MODEL', dev.model, ts, {
+          parentBrand: dev.brand || ''
+        });
+      }
+      if (dev.ram) upsertLearnedSuggestion(db, 'RAM', dev.ram, ts);
+      if (dev.storageCapacity) upsertLearnedSuggestion(db, 'STORAGE', dev.storageCapacity, ts);
+      if (dev.color) upsertLearnedSuggestion(db, 'COLOR', dev.color, ts);
+      if (dev.warrantyPeriod) upsertLearnedSuggestion(db, 'WARRANTY', dev.warrantyPeriod, ts);
+    }
+  }
+}
+
 function mapDocumentRows(docRows, itemRows, deviceRows) {
   const devicesByItem = new Map();
   for (const d of deviceRows) {
@@ -882,15 +1342,109 @@ function mapDocumentRows(docRows, itemRows, deviceRows) {
         ? Number(r.difference_amount_satang)
         : undefined,
     cancelledAt: r.cancelled_at || undefined,
+    cancelledBy: r.cancelled_by || undefined,
     cancellationReason: r.cancellation_reason || undefined,
     replacedByDocumentId: r.replaced_by_document_id || undefined,
     replacedByDocumentNumber: r.replaced_by_document_number || undefined,
+    isDeleted: Boolean(r.is_deleted),
+    deletedAt: r.deleted_at || undefined,
+    deletedBy: r.deleted_by || undefined,
+    deletedReason: r.deleted_reason || undefined,
     notes: r.notes || undefined,
     templateVersion: r.template_version,
     archivedPdfPath: r.archived_pdf_path || undefined,
     createdAt: r.created_at,
     updatedAt: r.updated_at
   }));
+}
+
+function summarizeDocForAudit(doc) {
+  if (!doc) return null;
+  const buyer = doc.buyerSnapshot || {};
+  const items = Array.isArray(doc.items) ? doc.items : [];
+  return {
+    status: doc.status,
+    isDeleted: Boolean(doc.isDeleted),
+    deletedReason: doc.deletedReason || undefined,
+    cancellationReason: doc.cancellationReason || undefined,
+    buyerName: buyer.name || '',
+    buyerTaxId: buyer.taxId || '',
+    buyerPhone: buyer.phone || '',
+    buyerAddress: buyer.address || '',
+    buyerBranch:
+      buyer.branchType === 'BRANCH'
+        ? `สาขา ${buyer.branchCode || ''}`.trim()
+        : 'สำนักงานใหญ่',
+    contractNumber: doc.contractNumber || '',
+    itemsSummary: items.map((it) => `${it.description || ''} x${it.quantity || 1}`).join(', '),
+    documentDiscountSatang: Number(doc.documentDiscountSatang || 0),
+    vatAmountSatang: Number(doc.vatAmountSatang || 0),
+    grandTotalSatang: Number(doc.grandTotalSatang || 0),
+    notes: doc.notes || ''
+  };
+}
+
+function writeStructuredAuditLog(db, entry) {
+  const nowIso = entry.timestamp || new Date().toISOString();
+  const id = createAuditLogId();
+  const prevJson = entry.previousValues ? JSON.stringify(entry.previousValues) : null;
+  const nextJson = entry.newValues ? JSON.stringify(entry.newValues) : null;
+  const operator = entry.operatorInfo || 'DESKTOP';
+  const appVer = entry.applicationVersion || maintenance.MINITAX_APP_VERSION;
+  db.prepare(
+    `INSERT INTO audit_logs (
+       id, action, entity_type, entity_id, timestamp, operator_info, details,
+       document_id, document_number, reason, previous_values_json, new_values_json,
+       related_document_id, application_version
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    entry.action,
+    entry.entityType || 'DOCUMENT',
+    entry.entityId || entry.documentId || '',
+    nowIso,
+    operator,
+    entry.details || '',
+    entry.documentId || null,
+    entry.documentNumber || null,
+    entry.reason || null,
+    prevJson,
+    nextJson,
+    entry.relatedDocumentId || null,
+    appVer
+  );
+  return {
+    id,
+    action: entry.action,
+    entityType: entry.entityType || 'DOCUMENT',
+    entityId: entry.entityId || entry.documentId || '',
+    timestamp: nowIso,
+    operatorInfo: operator,
+    details: entry.details || '',
+    documentId: entry.documentId || undefined,
+    documentNumber: entry.documentNumber || undefined,
+    reason: entry.reason || undefined,
+    previousValues: entry.previousValues || null,
+    newValues: entry.newValues || null,
+    relatedDocumentId: entry.relatedDocumentId || undefined,
+    applicationVersion: appVer
+  };
+}
+
+function readSingleDocumentFromDb(db, docId) {
+  const row = db.prepare('SELECT * FROM documents WHERE id = ? LIMIT 1').get(docId);
+  if (!row) return null;
+  const itemRows = db
+    .prepare('SELECT * FROM document_items WHERE document_id = ? ORDER BY line_number ASC')
+    .all(docId);
+  const deviceRows = db
+    .prepare(
+      `SELECT dev.* FROM device_identifiers dev
+       INNER JOIN document_items di ON di.id = dev.document_item_id
+       WHERE di.document_id = ?`
+    )
+    .all(docId);
+  return mapDocumentRows([row], itemRows, deviceRows)[0] || null;
 }
 
 function readDocumentsFromDb(db, options = {}) {
@@ -938,6 +1492,7 @@ function loadStartupSnapshotFromDb(db, dirs, limit = 150) {
     return {
       settings: createDefaultSettings(dirs),
       customers: [],
+      masterSuggestions: [],
       documents: [],
       purchaseVatRecords: [],
       auditLogs: [],
@@ -955,6 +1510,7 @@ function loadStartupSnapshotFromDb(db, dirs, limit = 150) {
   return {
     settings,
     customers: [],
+    masterSuggestions: [],
     documents,
     purchaseVatRecords: [],
     auditLogs: [],
@@ -981,8 +1537,18 @@ function insertDocumentItemsAndDevices(db, docId, items) {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 
+  const itemExistsStmt = db.prepare('SELECT 1 FROM document_items WHERE id = ? LIMIT 1');
+  const devExistsStmt = db.prepare('SELECT 1 FROM device_identifiers WHERE id = ? LIMIT 1');
+
   (items || []).forEach((item, idx) => {
-    const itemId = item.id || `${docId}-item-${idx + 1}`;
+    let itemId = item.id || `${docId}-item-${idx + 1}`;
+    if (itemExistsStmt.get(itemId)) {
+      itemId = `${docId}-item-${idx + 1}`;
+      let suffix = 1;
+      while (itemExistsStmt.get(itemId)) {
+        itemId = `${docId}-item-${idx + 1}-${suffix++}`;
+      }
+    }
     insertItem.run(
       itemId,
       docId,
@@ -1002,8 +1568,16 @@ function insertDocumentItemsAndDevices(db, docId, items) {
     );
 
     (item.devices || []).forEach((dev, dIdx) => {
+      let devId = dev.id || `${itemId}-dev-${dIdx + 1}`;
+      if (devExistsStmt.get(devId)) {
+        devId = `${itemId}-dev-${dIdx + 1}`;
+        let suffix = 1;
+        while (devExistsStmt.get(devId)) {
+          devId = `${itemId}-dev-${dIdx + 1}-${suffix++}`;
+        }
+      }
       insertDevice.run(
-        dev.id || `${itemId}-dev-${dIdx + 1}`,
+        devId,
         itemId,
         dev.imei1 || null,
         dev.imei2 || null,
@@ -1022,16 +1596,56 @@ function insertDocumentItemsAndDevices(db, docId, items) {
   });
 }
 
-function saveDraftDocumentToDb(db, doc) {
+function deleteDraftDocumentFromDb(db, docId) {
+  const cleanId = String(docId || '').trim();
+  if (!cleanId) {
+    throw new Error('ไม่พบรหัสเอกสารฉบับร่างที่ต้องการลบ');
+  }
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare('SELECT id, document_number, status, transaction_id FROM documents WHERE id = ? LIMIT 1')
+      .get(cleanId);
+    if (!existing) {
+      throw new Error('ไม่พบเอกสารที่ต้องการลบ');
+    }
+    if (existing.status !== 'DRAFT' || !String(existing.document_number || '').startsWith('DRAFT-')) {
+      throw new Error('ไม่อนุญาตให้ลบเอกสารที่ออกเลขที่ทางการหรือยกเลิกแล้ว');
+    }
+    db.prepare('DELETE FROM documents WHERE id = ?').run(cleanId);
+    if (existing.transaction_id) {
+      const sibling = db
+        .prepare('SELECT id FROM documents WHERE transaction_id = ? LIMIT 1')
+        .get(existing.transaction_id);
+      if (!sibling) {
+        db.prepare('DELETE FROM sales_transactions WHERE id = ?').run(existing.transaction_id);
+      }
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
+       VALUES (?, 'HARD_DELETE_DRAFT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
+    ).run(createAuditLogId(), cleanId, nowIso, `ลบเอกสารฉบับร่างถาวร (${existing.document_number})`);
+    return { ok: true, deletedId: cleanId, messageTh: 'ลบข้อมูลสำเร็จ' };
+  });
+  return tx();
+}
+
+function saveDraftDocumentToDb(db, doc, options = {}) {
   const tx = db.transaction(() => {
     const nowIso = new Date().toISOString();
     const issueDate = doc.issueDate || nowIso.slice(0, 10);
     const docId = doc.id || `draft-${Date.now()}`;
+    const existingDoc = readSingleDocumentFromDb(db, docId);
+    if (existingDoc && existingDoc.status !== 'DRAFT') {
+      throw new Error('ไม่อนุญาตให้แก้ไขเอกสารที่ออกเลขที่ทางการแล้วโดยตรง กรุณาใช้กระบวนการออกเอกสารทดแทน ใบลดหนี้ หรือใบเพิ่มหนี้');
+    }
     const draftNumber =
-      doc.documentNumber && String(doc.documentNumber).startsWith('DRAFT-')
+      existingDoc && existingDoc.documentNumber && String(existingDoc.documentNumber).startsWith('DRAFT-')
+        ? existingDoc.documentNumber
+        : doc.documentNumber && String(doc.documentNumber).startsWith('DRAFT-')
         ? doc.documentNumber
         : `DRAFT-${Date.now().toString().slice(-6)}`;
-    const txId = doc.transactionId || `tx-draft-${Date.now()}`;
+    const txId = existingDoc?.transactionId || doc.transactionId || `tx-draft-${Date.now()}`;
     const contractNumber =
       typeof doc.contractNumber === 'string' && doc.contractNumber.trim() !== ''
         ? doc.contractNumber.trim()
@@ -1042,6 +1656,9 @@ function saveDraftDocumentToDb(db, doc) {
        VALUES (?, ?, ?, ?, ?, 'DRAFT', ?)`
     ).run(txId, doc.salesDate || issueDate, docId, doc.grandTotalSatang || 0, doc.paidAmountSatang || 0, nowIso);
 
+    db.prepare(
+      'DELETE FROM device_identifiers WHERE document_item_id IN (SELECT id FROM document_items WHERE document_id = ?)'
+    ).run(docId);
     db.prepare('DELETE FROM document_items WHERE document_id = ?').run(docId);
 
     db.prepare(
@@ -1127,16 +1744,28 @@ function saveDraftDocumentToDb(db, doc) {
       doc.notes || null,
       doc.templateVersion || maintenance.MINITAX_APP_VERSION,
       null,
-      doc.createdAt || nowIso,
+      existingDoc?.createdAt || doc.createdAt || nowIso,
       nowIso
     );
 
     insertDocumentItemsAndDevices(db, docId, doc.items || []);
 
-    db.prepare(
-      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
-       VALUES (?, 'SAVE_DRAFT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
-    ).run(createAuditLogId(), docId, nowIso, `บันทึกฉบับร่าง ${draftNumber}`);
+    const editReason = String(options?.editReason || '').trim();
+    const afterSummary = summarizeDocForAudit({ ...doc, contractNumber, status: 'DRAFT' });
+    writeStructuredAuditLog(db, {
+      action: existingDoc ? 'EDIT' : 'CREATE',
+      entityType: 'DOCUMENT',
+      entityId: docId,
+      documentId: docId,
+      documentNumber: draftNumber,
+      timestamp: nowIso,
+      reason: editReason || (existingDoc ? 'แก้ไขฉบับร่าง' : 'สร้างฉบับร่าง'),
+      details: existingDoc
+        ? `แก้ไขฉบับร่าง ${draftNumber}${editReason ? ` เหตุผล: ${editReason}` : ''}`
+        : `สร้างฉบับร่าง ${draftNumber}`,
+      previousValues: existingDoc ? summarizeDocForAudit(existingDoc) : null,
+      newValues: afterSummary
+    });
 
     return {
       ...doc,
@@ -1144,7 +1773,8 @@ function saveDraftDocumentToDb(db, doc) {
       documentNumber: draftNumber,
       contractNumber,
       status: 'DRAFT',
-      createdAt: doc.createdAt || nowIso,
+      isDeleted: Boolean(existingDoc?.isDeleted),
+      createdAt: existingDoc?.createdAt || doc.createdAt || nowIso,
       updatedAt: nowIso
     };
   });
@@ -1163,7 +1793,7 @@ function formatNumberingPeriodKey(issueDate, mode) {
 /**
  * Atomic Document Issuance Transaction in SQLite aligned with Schema v2 (incl. contract_number)
  */
-function issueDocumentTransactional(db, payload, status = 'ISSUED', settingsOverride = null) {
+function issueDocumentTransactional(db, payload, status = 'ISSUED', settingsOverride = null, options = {}) {
   const validatedDocDiscount = validateDocumentDiscountBackend(payload);
   const rawBuyer = payload.buyerSnapshot || {};
   const normalizedBuyerPhone = rawBuyer.phone
@@ -1330,16 +1960,67 @@ function issueDocumentTransactional(db, payload, status = 'ISSUED', settingsOver
 
     insertDocumentItemsAndDevices(db, docId, payload.items || []);
 
-    // If replacing STAX -> TAX, mark STAX as REPLACED so primary sales & output VAT aren't double-counted
-    if (docType === 'TAX' && payload.referenceDocumentId) {
-      db.prepare(
-        `UPDATE documents
-         SET status = 'REPLACED',
-             replaced_by_document_id = ?,
-             replaced_by_document_number = ?,
-             updated_at = ?
-         WHERE id = ? AND document_type = 'STAX'`
-      ).run(docId, docNo, nowIso, payload.referenceDocumentId);
+    // Smart Learning: strictly after successful ISSUED write inside transaction (never on DRAFT or failure; never IMEI/SN)
+    if (status === 'ISSUED') {
+      learnMasterDataFromIssuedDocument(db, payload.items || [], nowIso);
+    }
+
+    // If replacing STAX -> TAX OR explicitly issuing a correction replacement doc from HOTFIX #06.2:
+    // Mark original document as REPLACED (never overwrite original items/amounts/number/PDF!)
+    const explicitReplaceId = options && options.replaceOriginalDocumentId ? String(options.replaceOriginalDocumentId).trim() : '';
+    const replaceReason = options && options.replacementReason ? String(options.replacementReason).trim() : '';
+    if (explicitReplaceId) {
+      const origDoc = readSingleDocumentFromDb(db, explicitReplaceId);
+      if (origDoc && origDoc.status === 'ISSUED') {
+        db.prepare(
+          `UPDATE documents
+           SET status = 'REPLACED',
+               replaced_by_document_id = ?,
+               replaced_by_document_number = ?,
+               updated_at = ?
+           WHERE id = ?`
+        ).run(docId, docNo, nowIso, explicitReplaceId);
+        writeStructuredAuditLog(db, {
+          action: 'REPLACE',
+          entityType: 'DOCUMENT',
+          entityId: explicitReplaceId,
+          documentId: explicitReplaceId,
+          documentNumber: origDoc.documentNumber,
+          relatedDocumentId: docId,
+          timestamp: nowIso,
+          reason: replaceReason || 'ออกเอกสารทดแทน',
+          details: `ออกเอกสารทดแทน ${docNo} แทน ${origDoc.documentNumber}${replaceReason ? ` เหตุผล: ${replaceReason}` : ''}`,
+          previousValues: { status: origDoc.status, grandTotalSatang: origDoc.grandTotalSatang },
+          newValues: { status: 'REPLACED', replacedByDocumentNumber: docNo }
+        });
+      }
+    } else if (docType === 'TAX' && payload.referenceDocumentId) {
+      const origStax = db
+        .prepare("SELECT id, document_number, status FROM documents WHERE id = ? AND document_type = 'STAX' LIMIT 1")
+        .get(payload.referenceDocumentId);
+      if (origStax) {
+        db.prepare(
+          `UPDATE documents
+           SET status = 'REPLACED',
+               replaced_by_document_id = ?,
+               replaced_by_document_number = ?,
+               updated_at = ?
+           WHERE id = ? AND document_type = 'STAX'`
+        ).run(docId, docNo, nowIso, payload.referenceDocumentId);
+        writeStructuredAuditLog(db, {
+          action: 'REPLACE',
+          entityType: 'DOCUMENT',
+          entityId: origStax.id,
+          documentId: origStax.id,
+          documentNumber: origStax.document_number,
+          relatedDocumentId: docId,
+          timestamp: nowIso,
+          reason: 'ออกใบกำกับภาษีเต็มรูปแทนใบอย่างย่อ',
+          details: `ออกใบกำกับภาษีเต็มรูป ${docNo} แทน ${origStax.document_number}`,
+          previousValues: { status: origStax.status },
+          newValues: { status: 'REPLACED', replacedByDocumentNumber: docNo }
+        });
+      }
     }
 
     // If issuing a follow-up REC against an unpaid TAX invoice, update original invoice payment balances
@@ -1361,15 +2042,24 @@ function issueDocumentTransactional(db, payload, status = 'ISSUED', settingsOver
       }
     }
 
-    db.prepare(
-      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
-       VALUES (?, 'ISSUE_DOCUMENT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
-    ).run(
-      createAuditLogId(),
-      docId,
-      nowIso,
-      `ออกเอกสาร ${docNo}${contractNumber ? ` (สัญญา ${contractNumber})` : ''}`
-    );
+    writeStructuredAuditLog(db, {
+      action: 'ISSUE',
+      entityType: 'DOCUMENT',
+      entityId: docId,
+      documentId: docId,
+      documentNumber: docNo,
+      relatedDocumentId: explicitReplaceId || payload.referenceDocumentId || undefined,
+      timestamp: nowIso,
+      reason: replaceReason || payload.adjustmentReason || undefined,
+      details: `ออกเอกสาร ${docNo}${contractNumber ? ` (สัญญา ${contractNumber})` : ''}`,
+      newValues: summarizeDocForAudit({
+        ...payload,
+        buyerSnapshot: normalizedBuyerSnapshot,
+        documentDiscountSatang: validatedDocDiscount,
+        contractNumber,
+        status
+      })
+    });
 
     return {
       ...payload,
@@ -1379,6 +2069,7 @@ function issueDocumentTransactional(db, payload, status = 'ISSUED', settingsOver
       documentNumber: docNo,
       contractNumber,
       status,
+      isDeleted: false,
       templateVersion: payload.templateVersion || maintenance.MINITAX_APP_VERSION,
       archivedPdfPath,
       createdAt: nowIso,
@@ -1389,35 +2080,244 @@ function issueDocumentTransactional(db, payload, status = 'ISSUED', settingsOver
   return tx();
 }
 
-function cancelDocumentTransactional(db, docId, reason) {
+function cancelDocumentTransactional(db, docId, reason, detail = '') {
   const cleanReason = String(reason || '').trim();
+  const cleanDetail = String(detail || '').trim();
+  const combinedReason = cleanDetail ? `${cleanReason} — ${cleanDetail}` : cleanReason;
   if (!cleanReason) {
     throw new Error('กรุณาระบุสาเหตุการยกเลิกเอกสาร');
   }
   const nowIso = new Date().toISOString();
   const tx = db.transaction(() => {
-    const existing = db.prepare('SELECT id, document_number FROM documents WHERE id = ? LIMIT 1').get(docId);
+    const existing = readSingleDocumentFromDb(db, docId);
     if (!existing) {
       throw new Error('ไม่พบเอกสารที่ต้องการยกเลิกในฐานข้อมูล SQLite');
     }
+    if (existing.status === 'DRAFT') {
+      throw new Error('ฉบับร่างไม่สามารถยกเลิกทางภาษีได้ กรุณาแก้ไขหรือลบเอกสาร');
+    }
+    if (existing.status === 'CANCELLED') {
+      throw new Error('เอกสารนี้ถูกยกเลิกไปแล้ว');
+    }
+    if (existing.status === 'REPLACED') {
+      throw new Error(`เอกสารนี้ถูกออกใบทดแทนแล้ว (${existing.replacedByDocumentNumber || '-'})`);
+    }
     db.prepare(
       `UPDATE documents
-       SET status = 'CANCELLED', cancelled_at = ?, cancellation_reason = ?, updated_at = ?
+       SET status = 'CANCELLED', cancelled_at = ?, cancelled_by = 'DESKTOP', cancellation_reason = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(nowIso, combinedReason, nowIso, docId);
+
+    writeStructuredAuditLog(db, {
+      action: 'CANCEL',
+      entityType: 'DOCUMENT',
+      entityId: docId,
+      documentId: docId,
+      documentNumber: existing.documentNumber,
+      timestamp: nowIso,
+      reason: combinedReason,
+      details: `ยกเลิกเอกสาร ${existing.documentNumber} สาเหตุ: ${combinedReason}`,
+      previousValues: { status: existing.status, isDeleted: Boolean(existing.isDeleted) },
+      newValues: { status: 'CANCELLED', isDeleted: Boolean(existing.isDeleted), cancellationReason: combinedReason }
+    });
+    const updated = readSingleDocumentFromDb(db, docId);
+    return { ...updated, ok: true };
+  });
+  return tx();
+}
+
+function softDeleteDocumentTransactional(db, docId, reason) {
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    throw new Error('กรุณาระบุเหตุผลการลบเอกสาร');
+  }
+  const nowIso = new Date().toISOString();
+  const tx = db.transaction(() => {
+    const existing = readSingleDocumentFromDb(db, docId);
+    if (!existing) {
+      throw new Error('ไม่พบเอกสารที่ต้องการลบในฐานข้อมูล SQLite');
+    }
+    if (existing.isDeleted) {
+      throw new Error('เอกสารนี้อยู่ในรายการเอกสารที่ลบแล้ว');
+    }
+    // HOTFIX #06.2: STRICTLY Soft Delete — NEVER execute SQL DELETE, NEVER overwrite tax status!
+    db.prepare(
+      `UPDATE documents
+       SET is_deleted = 1, deleted_at = ?, deleted_by = 'DESKTOP', deleted_reason = ?, updated_at = ?
        WHERE id = ?`
     ).run(nowIso, cleanReason, nowIso, docId);
 
-    db.prepare(
-      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
-       VALUES (?, 'CANCEL_DOCUMENT', 'DOCUMENT', ?, ?, 'DESKTOP', ?)`
-    ).run(
-      createAuditLogId(),
-      docId,
-      nowIso,
-      `ยกเลิกเอกสาร ${existing.document_number} สาเหตุ: ${cleanReason}`
-    );
-    return { ok: true, id: docId, documentNumber: existing.document_number };
+    writeStructuredAuditLog(db, {
+      action: 'SOFT_DELETE',
+      entityType: 'DOCUMENT',
+      entityId: docId,
+      documentId: docId,
+      documentNumber: existing.documentNumber,
+      timestamp: nowIso,
+      reason: cleanReason,
+      details: `ลบเอกสาร (ซ่อนจากรายการปกติ) ${existing.documentNumber} เหตุผล: ${cleanReason}`,
+      previousValues: { status: existing.status, isDeleted: false },
+      newValues: { status: existing.status, isDeleted: true, deletedReason: cleanReason }
+    });
+    return readSingleDocumentFromDb(db, docId);
   });
   return tx();
+}
+
+function restoreDocumentTransactional(db, docId, reason) {
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    throw new Error('กรุณาระบุเหตุผลการกู้คืนเอกสาร');
+  }
+  const nowIso = new Date().toISOString();
+  const tx = db.transaction(() => {
+    const existing = readSingleDocumentFromDb(db, docId);
+    if (!existing) {
+      throw new Error('ไม่พบเอกสารที่ต้องการกู้คืนในฐานข้อมูล SQLite');
+    }
+    if (!existing.isDeleted) {
+      throw new Error('เอกสารนี้ไม่ได้อยู่ในสถานะถูกลบ');
+    }
+    // HOTFIX #06.2: Preserve original tax status (CANCELLED stays CANCELLED, ISSUED stays ISSUED!)
+    db.prepare(
+      `UPDATE documents
+       SET is_deleted = 0, deleted_at = NULL, deleted_by = NULL, deleted_reason = NULL, updated_at = ?
+       WHERE id = ?`
+    ).run(nowIso, docId);
+
+    writeStructuredAuditLog(db, {
+      action: 'RESTORE',
+      entityType: 'DOCUMENT',
+      entityId: docId,
+      documentId: docId,
+      documentNumber: existing.documentNumber,
+      timestamp: nowIso,
+      reason: cleanReason,
+      details: `กู้คืนเอกสาร ${existing.documentNumber} (คงสถานะ ${existing.status}) เหตุผล: ${cleanReason}`,
+      previousValues: { status: existing.status, isDeleted: true, deletedReason: existing.deletedReason },
+      newValues: { status: existing.status, isDeleted: false }
+    });
+    return readSingleDocumentFromDb(db, docId);
+  });
+  return tx();
+}
+
+function bulkCancelDocumentsTransactional(db, docIds, reason, detail = '') {
+  const ids = Array.from(new Set((Array.isArray(docIds) ? docIds : []).filter(Boolean)));
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) throw new Error('กรุณาระบุสาเหตุการยกเลิกเอกสาร');
+  const succeededIds = [];
+  const ineligible = [];
+  const tx = db.transaction(() => {
+    for (const id of ids) {
+      const existing = readSingleDocumentFromDb(db, id);
+      if (!existing) {
+        ineligible.push({ id, documentNumber: id, reasonTh: 'ไม่พบเอกสารในระบบ' });
+        continue;
+      }
+      if (existing.status !== 'ISSUED') {
+        ineligible.push({
+          id,
+          documentNumber: existing.documentNumber,
+          reasonTh:
+            existing.status === 'DRAFT'
+              ? 'ฉบับร่างไม่สามารถยกเลิกทางภาษีได้'
+              : existing.status === 'CANCELLED'
+              ? 'เอกสารถูกยกเลิกไปแล้ว'
+              : 'เอกสารถูกออกใบทดแทนแล้ว'
+        });
+        continue;
+      }
+      cancelDocumentTransactional(db, id, cleanReason, detail);
+      succeededIds.push(id);
+    }
+  });
+  tx();
+  return {
+    ok: succeededIds.length > 0,
+    totalCount: ids.length,
+    succeededIds,
+    ineligible,
+    messageTh: `ยกเลิกสำเร็จ ${succeededIds.length}/${ids.length} เอกสาร`
+  };
+}
+
+function bulkSoftDeleteDocumentsTransactional(db, docIds, reason) {
+  const ids = Array.from(new Set((Array.isArray(docIds) ? docIds : []).filter(Boolean)));
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) throw new Error('กรุณาระบุเหตุผลการลบเอกสาร');
+  const succeededIds = [];
+  const ineligible = [];
+  const tx = db.transaction(() => {
+    for (const id of ids) {
+      const existing = readSingleDocumentFromDb(db, id);
+      if (!existing) {
+        ineligible.push({ id, documentNumber: id, reasonTh: 'ไม่พบเอกสารในระบบ' });
+        continue;
+      }
+      if (existing.isDeleted) {
+        ineligible.push({ id, documentNumber: existing.documentNumber, reasonTh: 'อยู่ในรายการที่ลบแล้ว' });
+        continue;
+      }
+      softDeleteDocumentTransactional(db, id, cleanReason);
+      succeededIds.push(id);
+    }
+  });
+  tx();
+  return {
+    ok: succeededIds.length > 0,
+    totalCount: ids.length,
+    succeededIds,
+    ineligible,
+    messageTh: `ลบ (ซ่อน) สำเร็จ ${succeededIds.length}/${ids.length} เอกสาร`
+  };
+}
+
+function bulkRestoreDocumentsTransactional(db, docIds, reason) {
+  const ids = Array.from(new Set((Array.isArray(docIds) ? docIds : []).filter(Boolean)));
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) throw new Error('กรุณาระบุเหตุผลการกู้คืนเอกสาร');
+  const succeededIds = [];
+  const ineligible = [];
+  const tx = db.transaction(() => {
+    for (const id of ids) {
+      const existing = readSingleDocumentFromDb(db, id);
+      if (!existing) {
+        ineligible.push({ id, documentNumber: id, reasonTh: 'ไม่พบเอกสารในระบบ' });
+        continue;
+      }
+      if (!existing.isDeleted) {
+        ineligible.push({ id, documentNumber: existing.documentNumber, reasonTh: 'ไม่ได้อยู่ในสถานะถูกลบ' });
+        continue;
+      }
+      restoreDocumentTransactional(db, id, cleanReason);
+      succeededIds.push(id);
+    }
+  });
+  tx();
+  return {
+    ok: succeededIds.length > 0,
+    totalCount: ids.length,
+    succeededIds,
+    ineligible,
+    messageTh: `กู้คืนสำเร็จ ${succeededIds.length}/${ids.length} เอกสาร`
+  };
+}
+
+function recordDocumentAuditEventInDb(db, input) {
+  const existing = input.documentId ? readSingleDocumentFromDb(db, input.documentId) : null;
+  return writeStructuredAuditLog(db, {
+    action: input.action,
+    entityType: 'DOCUMENT',
+    entityId: input.documentId,
+    documentId: input.documentId,
+    documentNumber: input.documentNumber || existing?.documentNumber || undefined,
+    relatedDocumentId: input.relatedDocumentId || undefined,
+    reason: input.reason || undefined,
+    details: input.details || `${input.action} ${input.documentNumber || existing?.documentNumber || ''}`.trim(),
+    previousValues: input.previousValues || null,
+    newValues: input.newValues || null
+  });
 }
 
 function readPurchaseVatFromDb(db) {
@@ -1525,8 +2425,21 @@ function savePurchaseVatToDb(db, recordInput) {
 }
 
 function readAuditLogsFromDb(db) {
+  const safeParse = (txt) => {
+    if (!txt) return null;
+    try {
+      return JSON.parse(txt);
+    } catch {
+      return null;
+    }
+  };
   const rows = db
-    .prepare(`SELECT id, action, entity_type, entity_id, timestamp, details FROM audit_logs ORDER BY timestamp DESC LIMIT 500`)
+    .prepare(
+      `SELECT id, action, entity_type, entity_id, timestamp, operator_info, details,
+              document_id, document_number, reason, previous_values_json, new_values_json,
+              related_document_id, application_version
+       FROM audit_logs ORDER BY timestamp DESC LIMIT 1000`
+    )
     .all();
   return rows.map((r) => ({
     id: r.id,
@@ -1534,7 +2447,15 @@ function readAuditLogsFromDb(db) {
     entityType: r.entity_type,
     entityId: r.entity_id,
     timestamp: r.timestamp,
-    details: r.details
+    operatorInfo: r.operator_info || undefined,
+    details: r.details,
+    documentId: r.document_id || undefined,
+    documentNumber: r.document_number || undefined,
+    reason: r.reason || undefined,
+    previousValues: safeParse(r.previous_values_json),
+    newValues: safeParse(r.new_values_json),
+    relatedDocumentId: r.related_document_id || undefined,
+    applicationVersion: r.application_version || undefined
   }));
 }
 
@@ -1758,9 +2679,10 @@ async function restoreFullJsonStateToDb(db, dirs, jsonContent) {
           payment_method, paid_amount_satang, outstanding_satang,
           reference_document_id, reference_document_number, reference_document_date, adjustment_reason,
           original_amount_satang, corrected_amount_satang, difference_amount_satang,
-          cancelled_at, cancellation_reason, replaced_by_document_id, replaced_by_document_number,
+          cancelled_at, cancelled_by, cancellation_reason, replaced_by_document_id, replaced_by_document_number,
+          is_deleted, deleted_at, deleted_by, deleted_reason,
           notes, template_version, archived_pdf_path, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         doc.id,
         doc.idempotencyKey || null,
@@ -1802,9 +2724,14 @@ async function restoreFullJsonStateToDb(db, dirs, jsonContent) {
         doc.correctedAmountSatang ?? null,
         doc.differenceAmountSatang ?? null,
         doc.cancelledAt || null,
+        doc.cancelledBy || null,
         doc.cancellationReason || null,
         doc.replacedByDocumentId || null,
         doc.replacedByDocumentNumber || null,
+        doc.isDeleted ? 1 : 0,
+        doc.deletedAt || null,
+        doc.deletedBy || null,
+        doc.deletedReason || null,
         doc.notes || null,
         doc.templateVersion || maintenance.MINITAX_APP_VERSION,
         doc.archivedPdfPath || null,
@@ -1819,16 +2746,91 @@ async function restoreFullJsonStateToDb(db, dirs, jsonContent) {
       savePurchaseVatToDb(db, pv);
     }
 
+    // Restore master_suggestions & app_flags if included in backup JSON (backward-compatible with older v1/v2 backups)
+    if (Array.isArray(parsed.masterSuggestions)) {
+      db.prepare('DELETE FROM master_suggestions').run();
+      const insertSug = db.prepare(
+        `INSERT OR REPLACE INTO master_suggestions (
+          id, category, value, normalized_value, parent_brand, normalized_parent_brand,
+          default_category, default_unit_price_satang, usage_count, last_used_at, is_seed, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const s of parsed.masterSuggestions) {
+        if (!s || !ALLOWED_SUGGESTION_CATEGORIES.has(s.category)) continue;
+        const val = maintenance.cleanSuggestionText(s.value);
+        const normVal = maintenance.normalizeSuggestionText(val);
+        if (!normVal) continue;
+        const pBrand = s.category === 'MODEL' ? maintenance.cleanSuggestionText(s.parentBrand) : '';
+        const normPBrand = s.category === 'MODEL' ? maintenance.normalizeSuggestionText(pBrand) : '';
+        insertSug.run(
+          s.id || `sug-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          s.category,
+          val,
+          normVal,
+          pBrand,
+          normPBrand,
+          s.defaultCategory || null,
+          s.defaultUnitPriceSatang != null ? Number(s.defaultUnitPriceSatang) : null,
+          Number(s.usageCount || 0),
+          s.lastUsedAt || null,
+          s.isSeed ? 1 : 0,
+          s.createdAt || nowIso,
+          s.updatedAt || nowIso
+        );
+      }
+    }
+    if (Array.isArray(parsed.appFlags)) {
+      const insertFlag = db.prepare(
+        'INSERT OR REPLACE INTO app_flags (flag_key, flag_value, updated_at) VALUES (?, ?, ?)'
+      );
+      for (const f of parsed.appFlags) {
+        const key = f.flag_key || f.flagKey;
+        const val = f.flag_value ?? f.flagValue;
+        if (key && val != null) {
+          insertFlag.run(String(key), String(val), f.updated_at || f.updatedAt || nowIso);
+        }
+      }
+    }
+
+    // Restore audit logs if included in backup JSON (backward-compatible with older backups)
+    if (Array.isArray(parsed.auditLogs)) {
+      const insertAudit = db.prepare(
+        `INSERT OR REPLACE INTO audit_logs (
+          id, action, entity_type, entity_id, timestamp, operator_info, details,
+          document_id, document_number, reason, previous_values_json, new_values_json,
+          related_document_id, application_version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const a of parsed.auditLogs) {
+        if (!a || !a.id) continue;
+        insertAudit.run(
+          a.id,
+          a.action || 'UNKNOWN',
+          a.entityType || 'DOCUMENT',
+          a.entityId || '',
+          a.timestamp || nowIso,
+          a.operatorInfo || 'DESKTOP',
+          a.details || '',
+          a.documentId || null,
+          a.documentNumber || null,
+          a.reason || null,
+          a.previousValues ? JSON.stringify(a.previousValues) : null,
+          a.newValues ? JSON.stringify(a.newValues) : null,
+          a.relatedDocumentId || null,
+          a.applicationVersion || null
+        );
+      }
+    }
+
     reconcileSequencesOnDb(db);
 
-    db.prepare(
-      `INSERT INTO audit_logs (id, action, entity_type, entity_id, timestamp, operator_info, details)
-       VALUES (?, 'RESTORE_BACKUP', 'RESTORE', 'Default', ?, 'DESKTOP', ?)`
-    ).run(
-      createAuditLogId(),
-      nowIso,
-      `กู้คืนข้อมูลลง SQLite สำเร็จ (${parsed.documents.length} เอกสาร, ${parsed.customers.length} ลูกค้า)`
-    );
+    writeStructuredAuditLog(db, {
+      action: 'RESTORE_BACKUP',
+      entityType: 'RESTORE',
+      entityId: 'Default',
+      timestamp: nowIso,
+      details: `กู้คืนข้อมูลลง SQLite สำเร็จ (${parsed.documents.length} เอกสาร, ${parsed.customers.length} ลูกค้า)`
+    });
   });
 
   tx();
@@ -1845,6 +2847,8 @@ function clearAllDataInDb(db, dirs) {
     db.prepare('DELETE FROM customers').run();
     db.prepare('DELETE FROM purchase_vat').run();
     db.prepare('DELETE FROM sequences').run();
+    db.prepare('DELETE FROM master_suggestions').run();
+    db.prepare('DELETE FROM app_flags').run();
     db.prepare('DELETE FROM audit_logs').run();
     db.prepare('DELETE FROM settings').run();
 
@@ -1862,6 +2866,8 @@ function loadInitialStateFromDb(db, dirs) {
     return {
       settings: createDefaultSettings(dirs),
       customers: [],
+      masterSuggestions: [],
+      appFlags: [],
       documents: [],
       purchaseVatRecords: [],
       auditLogs: [],
@@ -1871,6 +2877,8 @@ function loadInitialStateFromDb(db, dirs) {
   }
   const settings = readSettingsFromDb(db, dirs);
   const customers = readCustomersFromDb(db);
+  const masterSuggestions = readMasterSuggestionsFromDb(db);
+  const appFlags = readAppFlagsFromDb(db);
   const documents = readDocumentsFromDb(db);
   const purchaseVatRecords = readPurchaseVatFromDb(db);
   const auditLogs = readAuditLogsFromDb(db);
@@ -1878,6 +2886,8 @@ function loadInitialStateFromDb(db, dirs) {
   return {
     settings,
     customers,
+    masterSuggestions,
+    appFlags,
     documents,
     purchaseVatRecords,
     auditLogs,
@@ -2012,7 +3022,7 @@ function createMainWindow(options = {}) {
     minWidth: 1024,
     minHeight: 720,
     show: options.show !== false,
-    title: `MiniTax Lite V1.1 — โปรแกรมออกใบกำกับภาษีและใบเสร็จรับเงินสำหรับร้านมือถือ`,
+    title: `MiniTax Lite V2.0 — โปรแกรมออกใบกำกับภาษีและใบเสร็จรับเงินสำหรับร้านมือถือ`,
     backgroundColor: '#f8fafc',
     autoHideMenuBar: true,
     webPreferences: {
@@ -2419,28 +3429,107 @@ if (app && !isUpdaterMode) {
       return saveCustomerToDb(db, customerInput);
     });
 
-    ipcMain.handle('minitax:save-draft-document', (_event, doc) => {
+    ipcMain.handle('minitax:delete-customer', (_event, customerId) => {
       if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
-      return saveDraftDocumentToDb(db, doc);
+      return deleteCustomerFromDb(db, customerId);
     });
 
-    ipcMain.handle('minitax:create-document', (_event, { payload, status }) => {
+    ipcMain.handle('minitax:merge-customers', (_event, { primaryCustomerId, duplicateCustomerIds }) => {
       if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
-      return issueDocumentTransactional(db, payload, status || 'ISSUED');
+      return mergeCustomersInDb(db, primaryCustomerId, duplicateCustomerIds);
+    });
+
+    ipcMain.handle('minitax:get-master-suggestions', (_event, category) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return readMasterSuggestionsFromDb(db, category || null);
+    });
+
+    ipcMain.handle('minitax:save-master-suggestion', (_event, input) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return saveMasterSuggestionToDb(db, input);
+    });
+
+    ipcMain.handle('minitax:rename-master-suggestion', (_event, { id, newValue, parentBrand }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return renameMasterSuggestionInDb(db, id, newValue, parentBrand);
+    });
+
+    ipcMain.handle('minitax:delete-master-suggestion', (_event, id) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return deleteMasterSuggestionFromDb(db, id);
+    });
+
+    ipcMain.handle('minitax:merge-master-suggestions', (_event, { sourceId, targetId }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return mergeMasterSuggestionsInDb(db, sourceId, targetId);
+    });
+
+    ipcMain.handle('minitax:save-draft-document', (_event, payload) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      if (payload && typeof payload === 'object' && 'doc' in payload) {
+        return saveDraftDocumentToDb(db, payload.doc, payload.options || {});
+      }
+      return saveDraftDocumentToDb(db, payload, {});
+    });
+
+    ipcMain.handle('minitax:delete-draft-document', (_event, docId) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return deleteDraftDocumentFromDb(db, docId);
+    });
+
+    ipcMain.handle('minitax:create-document', (_event, { payload, status, options }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return issueDocumentTransactional(db, payload, status || 'ISSUED', null, options || {});
     });
 
     ipcMain.handle('minitax:verify-document', (_event, docId) => {
       if (!db || !docId) return { exists: false };
       const row = db
-        .prepare(`SELECT id, document_number, status FROM documents WHERE id = ? LIMIT 1`)
+        .prepare(`SELECT id, document_number, status, is_deleted FROM documents WHERE id = ? LIMIT 1`)
         .get(docId);
       if (!row) return { exists: false };
-      return { exists: true, id: row.id, documentNumber: row.document_number, status: row.status };
+      return {
+        exists: true,
+        id: row.id,
+        documentNumber: row.document_number,
+        status: row.status,
+        isDeleted: Boolean(row.is_deleted)
+      };
     });
 
-    ipcMain.handle('minitax:cancel-document', (_event, { docId, reason }) => {
+    ipcMain.handle('minitax:cancel-document', (_event, { docId, reason, detail }) => {
       if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
-      return cancelDocumentTransactional(db, docId, reason);
+      return cancelDocumentTransactional(db, docId, reason, detail || '');
+    });
+
+    ipcMain.handle('minitax:soft-delete-document', (_event, { docId, reason }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return softDeleteDocumentTransactional(db, docId, reason);
+    });
+
+    ipcMain.handle('minitax:restore-document', (_event, { docId, reason }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return restoreDocumentTransactional(db, docId, reason);
+    });
+
+    ipcMain.handle('minitax:bulk-cancel-documents', (_event, { docIds, reason, detail }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return bulkCancelDocumentsTransactional(db, docIds, reason, detail || '');
+    });
+
+    ipcMain.handle('minitax:bulk-soft-delete-documents', (_event, { docIds, reason }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return bulkSoftDeleteDocumentsTransactional(db, docIds, reason);
+    });
+
+    ipcMain.handle('minitax:bulk-restore-documents', (_event, { docIds, reason }) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return bulkRestoreDocumentsTransactional(db, docIds, reason);
+    });
+
+    ipcMain.handle('minitax:record-document-audit-event', (_event, input) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return recordDocumentAuditEventInDb(db, input);
     });
 
     ipcMain.handle('minitax:save-purchase-vat', (_event, recordInput) => {
@@ -2630,10 +3719,28 @@ module.exports = {
   saveSettingsToDb,
   readCustomersFromDb,
   saveCustomerToDb,
+  deleteCustomerFromDb,
+  mergeCustomersInDb,
+  readMasterSuggestionsFromDb,
+  readAppFlagsFromDb,
+  saveMasterSuggestionToDb,
+  renameMasterSuggestionInDb,
+  deleteMasterSuggestionFromDb,
+  mergeMasterSuggestionsInDb,
+  learnMasterDataFromIssuedDocument,
   readDocumentsFromDb,
+  readSingleDocumentFromDb,
+  readAuditLogsFromDb,
   saveDraftDocumentToDb,
+  deleteDraftDocumentFromDb,
   issueDocumentTransactional,
   cancelDocumentTransactional,
+  softDeleteDocumentTransactional,
+  restoreDocumentTransactional,
+  bulkCancelDocumentsTransactional,
+  bulkSoftDeleteDocumentsTransactional,
+  bulkRestoreDocumentsTransactional,
+  recordDocumentAuditEventInDb,
   readPurchaseVatFromDb,
   savePurchaseVatToDb,
   runIntegrityCheckOnDb,

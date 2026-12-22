@@ -1,19 +1,28 @@
 import {
   AuditLogRecord,
   BackupHistoryItem,
+  BulkDocumentActionResult,
   Customer,
+  DocumentAuditAction,
+  DocumentEditOptions,
   FinancialDocument,
+  MasterSuggestion,
+  MasterSuggestionCategory,
   PrintLayoutMode,
   PurchaseVatRecord,
+  ReplaceDocumentOptions,
   RollbackCandidate,
+  SaveSuggestionInput,
   SequenceRecord,
   ShopSettings,
+  SuggestionMutationResult,
   SystemHealthReport,
 } from '../types/minitax';
 
 export interface ElectronInitialStatePayload {
   settings: ShopSettings;
   customers: Customer[];
+  masterSuggestions?: MasterSuggestion[];
   documents: FinancialDocument[];
   purchaseVatRecords: PurchaseVatRecord[];
   auditLogs: AuditLogRecord[];
@@ -48,18 +57,75 @@ export interface MinitaxElectronBridge {
   saveCustomer?: (
     cust: Omit<Customer, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
   ) => Promise<Customer>;
-  saveDraftDocument?: (doc: FinancialDocument) => Promise<FinancialDocument>;
+  deleteCustomer?: (
+    customerId: string
+  ) => Promise<{ ok: boolean; deletedId: string; messageTh: string }>;
+  mergeCustomers?: (
+    primaryCustomerId: string,
+    duplicateCustomerIds: string[]
+  ) => Promise<{ ok: boolean; primaryCustomer: Customer; deletedIds: string[]; messageTh: string }>;
+  getMasterSuggestions?: (category?: MasterSuggestionCategory) => Promise<MasterSuggestion[]>;
+  saveMasterSuggestion?: (input: SaveSuggestionInput) => Promise<SuggestionMutationResult>;
+  renameMasterSuggestion?: (
+    id: string,
+    newValue: string,
+    parentBrand?: string
+  ) => Promise<SuggestionMutationResult>;
+  deleteMasterSuggestion?: (
+    id: string
+  ) => Promise<{ ok: boolean; deletedId: string; messageTh: string }>;
+  mergeMasterSuggestions?: (
+    sourceId: string,
+    targetId: string
+  ) => Promise<SuggestionMutationResult>;
+  saveDraftDocument?: (
+    doc: FinancialDocument,
+    options?: DocumentEditOptions
+  ) => Promise<FinancialDocument>;
+  deleteDraftDocument?: (
+    docId: string
+  ) => Promise<{ ok: boolean; deletedId: string; messageTh: string }>;
   createDocument?: (
     payload: Omit<
       FinancialDocument,
       'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'
     >,
-    status?: string
+    status?: string,
+    options?: ReplaceDocumentOptions
   ) => Promise<FinancialDocument>;
   verifyDocument?: (
     docId: string
-  ) => Promise<{ exists: boolean; id?: string; documentNumber?: string; status?: string }>;
-  cancelDocument?: (docId: string, reason: string) => Promise<{ ok: boolean }>;
+  ) => Promise<{ exists: boolean; id?: string; documentNumber?: string; status?: string; isDeleted?: boolean }>;
+  cancelDocument?: (
+    docId: string,
+    reason: string,
+    detail?: string
+  ) => Promise<{ ok: boolean } & Partial<FinancialDocument>>;
+  softDeleteDocument?: (docId: string, reason: string) => Promise<FinancialDocument>;
+  restoreDocument?: (docId: string, reason: string) => Promise<FinancialDocument>;
+  bulkCancelDocuments?: (
+    docIds: string[],
+    reason: string,
+    detail?: string
+  ) => Promise<BulkDocumentActionResult>;
+  bulkSoftDeleteDocuments?: (
+    docIds: string[],
+    reason: string
+  ) => Promise<BulkDocumentActionResult>;
+  bulkRestoreDocuments?: (
+    docIds: string[],
+    reason: string
+  ) => Promise<BulkDocumentActionResult>;
+  recordDocumentAuditEvent?: (input: {
+    documentId: string;
+    documentNumber?: string;
+    action: DocumentAuditAction;
+    reason?: string;
+    details?: string;
+    previousValues?: Record<string, unknown> | null;
+    newValues?: Record<string, unknown> | null;
+    relatedDocumentId?: string;
+  }) => Promise<AuditLogRecord>;
   savePurchaseVatRecord?: (
     record: Omit<PurchaseVatRecord, 'id' | 'createdAt'> & { id?: string }
   ) => Promise<PurchaseVatRecord>;
@@ -165,21 +231,79 @@ export function createElectronRepository() {
       return await bridge.saveCustomer(cust);
     },
 
-    async saveDraftDocument(doc: FinancialDocument): Promise<FinancialDocument> {
+    async deleteCustomer(customerId: string) {
+      if (!bridge?.deleteCustomer) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับลบลูกค้า');
+      }
+      return await bridge.deleteCustomer(customerId);
+    },
+
+    async mergeCustomers(primaryCustomerId: string, duplicateCustomerIds: string[]) {
+      if (!bridge?.mergeCustomers) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับรวมข้อมูลลูกค้า');
+      }
+      return await bridge.mergeCustomers(primaryCustomerId, duplicateCustomerIds);
+    },
+
+    async getMasterSuggestions(category?: MasterSuggestionCategory) {
+      if (!bridge?.getMasterSuggestions) return [];
+      return await bridge.getMasterSuggestions(category);
+    },
+
+    async saveMasterSuggestion(input: SaveSuggestionInput) {
+      if (!bridge?.saveMasterSuggestion) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับบันทึกข้อมูลแนะนำ');
+      }
+      return await bridge.saveMasterSuggestion(input);
+    },
+
+    async renameMasterSuggestion(id: string, newValue: string, parentBrand?: string) {
+      if (!bridge?.renameMasterSuggestion) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับแก้ไขข้อมูลแนะนำ');
+      }
+      return await bridge.renameMasterSuggestion(id, newValue, parentBrand);
+    },
+
+    async deleteMasterSuggestion(id: string) {
+      if (!bridge?.deleteMasterSuggestion) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับลบข้อมูลแนะนำ');
+      }
+      return await bridge.deleteMasterSuggestion(id);
+    },
+
+    async mergeMasterSuggestions(sourceId: string, targetId: string) {
+      if (!bridge?.mergeMasterSuggestions) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับรวมข้อมูลแนะนำ');
+      }
+      return await bridge.mergeMasterSuggestions(sourceId, targetId);
+    },
+
+    async saveDraftDocument(
+      doc: FinancialDocument,
+      options?: DocumentEditOptions
+    ): Promise<FinancialDocument> {
       if (!bridge?.saveDraftDocument) {
         throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับบันทึกฉบับร่าง');
       }
-      return await bridge.saveDraftDocument(doc);
+      return await bridge.saveDraftDocument(doc, options);
+    },
+
+    async deleteDraftDocument(docId: string) {
+      if (!bridge?.deleteDraftDocument) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับลบฉบับร่าง');
+      }
+      return await bridge.deleteDraftDocument(docId);
     },
 
     async createDocument(
       payload: Omit<
         FinancialDocument,
         'id' | 'documentNumber' | 'status' | 'createdAt' | 'updatedAt'
-      >
+      >,
+      options?: ReplaceDocumentOptions
     ): Promise<FinancialDocument | null> {
       if (!bridge?.createDocument) return null;
-      return await bridge.createDocument(payload, 'ISSUED');
+      return await bridge.createDocument(payload, 'ISSUED', options);
     },
 
     async verifyDocument(docId: string) {
@@ -194,11 +318,60 @@ export function createElectronRepository() {
       return await bridge.printDocument(payload);
     },
 
-    async cancelDocument(docId: string, reason: string) {
+    async cancelDocument(docId: string, reason: string, detail?: string) {
       if (!bridge?.cancelDocument) {
         throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับยกเลิกเอกสาร');
       }
-      return await bridge.cancelDocument(docId, reason);
+      return await bridge.cancelDocument(docId, reason, detail);
+    },
+
+    async softDeleteDocument(docId: string, reason: string): Promise<FinancialDocument> {
+      if (!bridge?.softDeleteDocument) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับลบเอกสาร');
+      }
+      return await bridge.softDeleteDocument(docId, reason);
+    },
+
+    async restoreDocument(docId: string, reason: string): Promise<FinancialDocument> {
+      if (!bridge?.restoreDocument) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับกู้คืนเอกสาร');
+      }
+      return await bridge.restoreDocument(docId, reason);
+    },
+
+    async bulkCancelDocuments(docIds: string[], reason: string, detail?: string) {
+      if (!bridge?.bulkCancelDocuments) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับยกเลิกหลายเอกสาร');
+      }
+      return await bridge.bulkCancelDocuments(docIds, reason, detail);
+    },
+
+    async bulkSoftDeleteDocuments(docIds: string[], reason: string) {
+      if (!bridge?.bulkSoftDeleteDocuments) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับลบหลายเอกสาร');
+      }
+      return await bridge.bulkSoftDeleteDocuments(docIds, reason);
+    },
+
+    async bulkRestoreDocuments(docIds: string[], reason: string) {
+      if (!bridge?.bulkRestoreDocuments) {
+        throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับกู้คืนหลายเอกสาร');
+      }
+      return await bridge.bulkRestoreDocuments(docIds, reason);
+    },
+
+    async recordDocumentAuditEvent(input: {
+      documentId: string;
+      documentNumber?: string;
+      action: DocumentAuditAction;
+      reason?: string;
+      details?: string;
+      previousValues?: Record<string, unknown> | null;
+      newValues?: Record<string, unknown> | null;
+      relatedDocumentId?: string;
+    }) {
+      if (!bridge?.recordDocumentAuditEvent) return null;
+      return await bridge.recordDocumentAuditEvent(input);
     },
 
     async savePurchaseVatRecord(

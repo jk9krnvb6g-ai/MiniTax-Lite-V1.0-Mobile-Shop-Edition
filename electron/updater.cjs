@@ -1,5 +1,5 @@
 /**
- * MiniTax Lite V1.1 — Standalone Safe Updater Process (System/updater.cjs / MiniTaxUpdater.exe)
+ * MiniTax Lite V2.0 — Standalone Safe Updater Process (System/updater.cjs / MiniTaxUpdater.exe)
  *
  * Responsibilities (SAM-DEV V1.3 Desktop Adaptation):
  * 1. Never overwrite or delete protected shop data:
@@ -97,6 +97,12 @@ function runUpdaterCli(argv = process.argv.slice(2)) {
     return 0;
   }
 
+  if (mode === 'verify-identity') {
+    const idCheck = maintenance.verifyExistingInstallationIdentity(portableRoot, null);
+    console.log(JSON.stringify(idCheck, null, 2));
+    return idCheck.ok ? 0 : 2;
+  }
+
   console.log(
     JSON.stringify({
       ok: true,
@@ -116,6 +122,10 @@ if (require.main === module) {
 module.exports = {
   PROTECTED_USER_PATHS: maintenance.PROTECTED_PORTABLE_TOP_DIRS,
   isProtectedUserPath: maintenance.isProtectedUserPath,
+  validateUpdatePackageContents: maintenance.validateUpdatePackageContents,
+  verifyExistingInstallationIdentity: maintenance.verifyExistingInstallationIdentity,
+  captureDatabaseUpgradeSnapshot: maintenance.captureDatabaseUpgradeSnapshot,
+  compareUpgradeSnapshots: maintenance.compareUpgradeSnapshots,
   verifyPackageSignatureAndHash: ({ packageBuffer, expectedSha256, signatureBase64, publicKeyPem }) => {
     const shaCheck = maintenance.verifyPackageSha256(packageBuffer, expectedSha256);
     if (!shaCheck.valid) return shaCheck;

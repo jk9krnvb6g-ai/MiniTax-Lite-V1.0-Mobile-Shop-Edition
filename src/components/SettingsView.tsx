@@ -19,7 +19,18 @@ import {
   Activity,
   Globe,
   ShieldAlert,
+  Database,
+  Users,
+  Smartphone,
+  Printer,
+  Info,
 } from 'lucide-react';
+import {
+  PageHeader,
+  StatusBadge,
+  StatusCard,
+  SemanticTone,
+} from './ui/DesignSystem';
 import {
   ShopSettings,
   FinancialDocument,
@@ -32,7 +43,11 @@ import {
   UpdateHistoryItem,
   RollbackCandidate,
   SystemHealthReport,
+  MasterSuggestion,
+  SaveSuggestionInput,
+  SuggestionMutationResult,
 } from '../types/minitax';
+import { MasterDataManagementPanel } from './MasterDataManagementPanel';
 import {
   formatBuddhistDate,
   isValidPhoneFormat,
@@ -83,14 +98,52 @@ interface SettingsViewProps {
   onRefreshHealth?: () => void;
   onRestartApp?: () => Promise<string | null> | string | null;
   onClearAllData: () => Promise<void> | void;
+  masterSuggestions?: MasterSuggestion[];
+  onSaveCustomer?: (
+    customer: Omit<Customer, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => Promise<Customer | void> | Customer | void;
+  onDeleteCustomer?: (
+    customerId: string
+  ) => Promise<{ ok: boolean; messageTh: string }> | { ok: boolean; messageTh: string };
+  onMergeCustomers?: (
+    primaryId: string,
+    duplicateIds: string[]
+  ) => Promise<{ ok: boolean; messageTh: string }> | { ok: boolean; messageTh: string };
+  onSaveSuggestion?: (
+    input: SaveSuggestionInput
+  ) => Promise<SuggestionMutationResult> | SuggestionMutationResult;
+  onRenameSuggestion?: (
+    id: string,
+    newValue: string,
+    parentBrand?: string
+  ) => Promise<SuggestionMutationResult> | SuggestionMutationResult;
+  onDeleteSuggestion?: (
+    id: string
+  ) => Promise<{ ok: boolean; messageTh: string }> | { ok: boolean; messageTh: string };
+  onMergeSuggestions?: (
+    sourceId: string,
+    targetId: string
+  ) => Promise<SuggestionMutationResult> | SuggestionMutationResult;
 }
 
 type SettingsGroupTab =
   | 'SHOP_INFO'
   | 'DOCUMENT_PRINT'
+  | 'DATA_MANAGEMENT'
   | 'BACKUP_RESTORE'
   | 'APP_UPDATE'
-  | 'ADVANCED';
+  | 'ADVANCED'
+  | 'ABOUT';
+
+type SettingsCardId =
+  | 'SHOP_INFO'
+  | 'CUSTOMERS'
+  | 'PRODUCTS_BRANDS'
+  | 'PRINTING'
+  | 'DATABASE'
+  | 'BACKUP_RESTORE'
+  | 'APP_UPDATE'
+  | 'ABOUT';
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
@@ -111,9 +164,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRefreshHealth,
   onRestartApp,
   onClearAllData,
+  masterSuggestions = [],
+  onSaveCustomer,
+  onDeleteCustomer,
+  onMergeCustomers,
+  onSaveSuggestion,
+  onRenameSuggestion,
+  onDeleteSuggestion,
+  onMergeSuggestions,
 }) => {
-  // Exact FIVE simple settings groups
   const [activeGroup, setActiveGroup] = useState<SettingsGroupTab>('SHOP_INFO');
+  const [activeCard, setActiveCard] = useState<SettingsCardId>('SHOP_INFO');
   const [formState, setFormState] = useState<ShopSettings>(settings);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
 
@@ -353,59 +414,179 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     showSavedToast(`บันทึก GitHub Repository ที่เชื่อถือได้: ${normalized}`);
   };
 
+  const settingsCards: Array<{
+    id: SettingsCardId;
+    group: SettingsGroupTab;
+    title: string;
+    description: string;
+    icon: React.ComponentType<{ className?: string }>;
+    tone: SemanticTone;
+    meta?: string;
+  }> = [
+    {
+      id: 'SHOP_INFO',
+      group: 'SHOP_INFO',
+      title: 'ข้อมูลร้านค้า',
+      description: 'ชื่อร้าน เลขผู้เสียภาษี ที่อยู่ และการออกบิล',
+      icon: Store,
+      tone: 'blue',
+    },
+    {
+      id: 'CUSTOMERS',
+      group: 'DATA_MANAGEMENT',
+      title: 'จัดการลูกค้า',
+      description: 'เพิ่ม แก้ไข รวมข้อมูล และลบลูกค้า',
+      icon: Users,
+      tone: 'emerald',
+      meta: `${customers.length}`,
+    },
+    {
+      id: 'PRODUCTS_BRANDS',
+      group: 'DATA_MANAGEMENT',
+      title: 'จัดการสินค้าและแบรนด์',
+      description: 'รายการแนะนำ ยี่ห้อ รุ่น RAM/ROM สี ประกัน',
+      icon: Smartphone,
+      tone: 'cyan',
+      meta: `${masterSuggestions.length}`,
+    },
+    {
+      id: 'PRINTING',
+      group: 'DOCUMENT_PRINT',
+      title: 'ตั้งค่าการพิมพ์',
+      description: 'รูปแบบหน้ากระดาษ เลขที่เอกสาร และตัวอย่าง',
+      icon: Printer,
+      tone: 'purple',
+    },
+    {
+      id: 'DATABASE',
+      group: 'ADVANCED',
+      title: 'ฐานข้อมูล',
+      description: 'ตรวจสอบความสมบูรณ์ SQLite และเลขที่รัน',
+      icon: Database,
+      tone: 'amber',
+    },
+    {
+      id: 'BACKUP_RESTORE',
+      group: 'BACKUP_RESTORE',
+      title: 'สำรองและกู้คืนข้อมูล',
+      description: 'สำรองข้อมูลอัตโนมัติ ZIP และกู้คืนระบบ',
+      icon: HardDriveDownload,
+      tone: 'orange',
+      meta: `${backupHistory.length}`,
+    },
+    {
+      id: 'APP_UPDATE',
+      group: 'APP_UPDATE',
+      title: 'อัปเดตโปรแกรม',
+      description: 'ตรวจสอบรุ่นใหม่และติดตั้งอย่างปลอดภัย',
+      icon: RefreshCw,
+      tone: 'blue',
+    },
+    {
+      id: 'ABOUT',
+      group: 'ABOUT',
+      title: 'ข้อมูลโปรแกรม',
+      description: 'เวอร์ชันระบบ โครงสร้างฐานข้อมูล และสภาพแวดล้อม',
+      icon: Info,
+      tone: 'slate',
+      meta: `v${MINITAX_APP_VERSION}`,
+    },
+  ];
+
   return (
-    <div className="max-w-5xl mx-auto space-y-5">
-      {/* Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">ตั้งค่าระบบ</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            จัดการข้อมูลร้านค้า รูปแบบเอกสาร การสำรองข้อมูล และการอัปเดตโปรแกรม
-          </p>
-        </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="ตั้งค่าระบบ"
+        description="จัดการข้อมูลร้านค้า ลูกค้า สินค้า การพิมพ์ ฐานข้อมูล การสำรองข้อมูล และการอัปเดต"
+        icon={Sliders}
+        iconTone="blue"
+        actions={
+          savedBanner ? (
+            <StatusBadge label={savedBanner} tone="emerald" icon={CheckCircle2} />
+          ) : undefined
+        }
+      />
 
-        {savedBanner && (
-          <div className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-bold">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            {savedBanner}
+      {/* 8 Color-Coded Settings Category Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {settingsCards.map((card) => (
+          <StatusCard
+            key={card.id}
+            title={card.title}
+            description={card.description}
+            icon={card.icon}
+            tone={card.tone}
+            meta={card.meta}
+            active={activeCard === card.id}
+            onClick={() => {
+              setActiveCard(card.id);
+              setActiveGroup(card.group);
+            }}
+          />
+        ))}
+      </div>
+
+      {/* =====================================================================
+          ABOUT — ข้อมูลโปรแกรม
+         ===================================================================== */}
+      {activeGroup === 'ABOUT' && (
+        <section className="mt-card p-6 space-y-5">
+          <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+            <div>
+              <h2 className="text-base font-bold text-[#0F172A]">ข้อมูลโปรแกรม MiniTax Lite</h2>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                ข้อมูลจริงจาก Runtime และฐานข้อมูลที่กำลังใช้งานอยู่
+              </p>
+            </div>
+            <StatusBadge
+              label={getElectronBridge() ? 'Production (Desktop SQLite)' : 'DEV Preview (Browser)'}
+              tone={getElectronBridge() ? 'emerald' : 'amber'}
+            />
           </div>
-        )}
-      </div>
 
-      {/* FIVE Simple Settings Groups Navigation */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-        {(
-          [
-            { id: 'SHOP_INFO', label: 'ข้อมูลร้านค้า', icon: Store },
-            { id: 'DOCUMENT_PRINT', label: 'เอกสารและการพิมพ์', icon: FileText },
-            { id: 'BACKUP_RESTORE', label: 'สำรองและกู้คืนข้อมูล', icon: HardDriveDownload },
-            { id: 'APP_UPDATE', label: 'อัปเดตโปรแกรม', icon: RefreshCw },
-            { id: 'ADVANCED', label: 'ตั้งค่าขั้นสูง', icon: Sliders },
-          ] as {
-            id: SettingsGroupTab;
-            label: string;
-            icon: React.ComponentType<{ className?: string }>;
-          }[]
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeGroup === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveGroup(tab.id)}
-              className={`flex items-center gap-2.5 px-3.5 py-3 rounded-xl border text-left transition-all ${
-                isActive
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span className="text-xs font-bold truncate">{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+            <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <div className="text-[#64748B]">ชื่อโปรแกรม</div>
+              <div className="font-bold text-sm text-[#0F172A] mt-1">
+                MiniTax Lite — Mobile Shop Edition
+              </div>
+            </div>
+            <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <div className="text-[#64748B]">เวอร์ชัน / Build</div>
+              <div className="font-mono font-bold text-sm text-[#2563EB] mt-1 tabular-nums">
+                v{MINITAX_APP_VERSION} (MiniTax Lite V2.0)
+              </div>
+            </div>
+            <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <div className="text-[#64748B]">Schema ฐานข้อมูล</div>
+              <div className="font-mono font-bold text-sm text-[#0F172A] mt-1 tabular-nums">
+                Version {MINITAX_SCHEMA_VERSION}
+              </div>
+            </div>
+            <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <div className="text-[#64748B]">จำนวนเอกสารทั้งหมด</div>
+              <div className="font-mono font-bold text-sm text-[#059669] mt-1 tabular-nums">
+                {documents.length} ฉบับ
+              </div>
+            </div>
+            <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <div className="text-[#64748B]">ข้อมูลลูกค้า / ตัวเลือกสินค้า</div>
+              <div className="font-mono font-bold text-sm text-[#0891B2] mt-1 tabular-nums">
+                {customers.length} ราย / {masterSuggestions.length} รายการ
+              </div>
+            </div>
+            <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <div className="text-[#64748B]">ตำแหน่งฐานข้อมูล</div>
+              <div
+                className="font-mono text-[11px] font-semibold text-[#334155] mt-1 truncate"
+                title={healthReport.databaseLocation}
+              >
+                {healthReport.databaseLocation || '-'}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* =====================================================================
           GROUP 1 — ข้อมูลร้านค้า
@@ -1433,6 +1614,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
         </div>
       )}
+
+      {/* Group: จัดการข้อมูล (Customers & Smart Autocomplete Master Data) */}
+      {activeGroup === 'DATA_MANAGEMENT' &&
+        onSaveCustomer &&
+        onDeleteCustomer &&
+        onMergeCustomers &&
+        onSaveSuggestion &&
+        onRenameSuggestion &&
+        onDeleteSuggestion &&
+        onMergeSuggestions && (
+          <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs">
+            <MasterDataManagementPanel
+              customers={customers}
+              suggestions={masterSuggestions}
+              onSaveCustomer={onSaveCustomer}
+              onDeleteCustomer={onDeleteCustomer}
+              onMergeCustomers={onMergeCustomers}
+              onSaveSuggestion={onSaveSuggestion}
+              onRenameSuggestion={onRenameSuggestion}
+              onDeleteSuggestion={onDeleteSuggestion}
+              onMergeSuggestions={onMergeSuggestions}
+            />
+          </div>
+        )}
     </div>
   );
 };

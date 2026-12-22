@@ -135,8 +135,8 @@ jobs:
 
             $cfg = @{
               appName = "MiniTax Lite"
-              version = "1.1.0"
-              schemaVersion = 2
+              version = "2.0.0"
+              schemaVersion = 4
               edition = "Simple Mobile Shop Edition - SAM-DEV V1.3 Desktop"
               databasePath = "Data/minitax.db"
               backupPath = "Backup"
@@ -164,7 +164,7 @@ jobs:
             if ($cfgBytes.Length -ge 3 -and $cfgBytes[0] -eq 0xEF -and $cfgBytes[1] -eq 0xBB -and $cfgBytes[2] -eq 0xBF) {
               throw "config.json must be UTF-8 without BOM: $cfgPath"
             }
-            node -e "const fs=require('fs'); const c=JSON.parse(fs.readFileSync(process.argv[1],'utf8')); if(c.version!=='1.1.0') throw new Error('Invalid config version');" "$cfgPath"
+            node -e "const fs=require('fs'); const c=JSON.parse(fs.readFileSync(process.argv[1],'utf8')); if(c.version!=='2.0.0') throw new Error('Invalid config version');" "$cfgPath"
           }
 
           # Single Portable layout
@@ -184,8 +184,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $singleZip = "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip"
-          $fastZip = "release/MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip"
+          $singleZip = "release/MiniTax_Lite_V2.0_Windows_x64_Portable.zip"
+          $fastZip = "release/MiniTax_Lite_V2.0_Windows_x64_Fast_Portable.zip"
           Compress-Archive -Path "release/MiniTax" -DestinationPath $singleZip -Force
           Compress-Archive -Path "release/FastPortable/MiniTax" -DestinationPath $fastZip -Force
           foreach ($z in @($singleZip, $fastZip)) {
@@ -205,8 +205,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $singleStage, $fastStage | Out-Null
           Add-Content -Path $env:GITHUB_ENV -Value "MINITAX_CI_SMOKE_DIR=$stagingBase"
 
-          Expand-Archive -Path "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -DestinationPath $singleStage -Force
-          Expand-Archive -Path "release/MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip" -DestinationPath $fastStage -Force
+          Expand-Archive -Path "release/MiniTax_Lite_V2.0_Windows_x64_Portable.zip" -DestinationPath $singleStage -Force
+          Expand-Archive -Path "release/MiniTax_Lite_V2.0_Windows_x64_Fast_Portable.zip" -DestinationPath $fastStage -Force
 
           foreach ($pair in @(
             @{ Label = "SinglePortable"; Dir = (Join-Path $singleStage "MiniTax"); Unpacked = $false },
@@ -419,7 +419,7 @@ jobs:
               if ($parsedResult.applicationReady -ne $true) {
                 $failReasons += "applicationReady was not true"
               }
-              if ([string]$parsedResult.applicationVersion -ne "1.1.0") {
+              if ([string]$parsedResult.applicationVersion -ne "2.0.0") {
                 $failReasons += "Unexpected applicationVersion: $($parsedResult.applicationVersion)"
               }
               if ([string]$parsedResult.distributionMode -ne $ExpectedMode) {
@@ -431,8 +431,8 @@ jobs:
               if ([string]$parsedResult.journalMode -ne "wal") {
                 $failReasons += "Expected journalMode=wal, got $($parsedResult.journalMode)"
               }
-              if ([int]$parsedResult.schemaVersion -ne 2) {
-                $failReasons += "Expected schemaVersion=2, got $($parsedResult.schemaVersion)"
+              if ([int]$parsedResult.schemaVersion -ne 4) {
+                $failReasons += "Expected schemaVersion=4, got $($parsedResult.schemaVersion)"
               }
               if ([string]::IsNullOrWhiteSpace([string]$parsedResult.databaseUuid)) {
                 $failReasons += "databaseUuid was empty"
@@ -507,7 +507,7 @@ jobs:
 
           try {
             $benchLines = @(
-              "# MiniTax Lite V1.1 - Windows CI Startup Benchmark (ms)",
+              "# MiniTax Lite V2.0 - Windows CI Startup Benchmark (ms)",
               "# Note: Runs 1..5 use --perf-mode=cold and Runs 6..10 use --perf-mode=warm on the same Windows CI runner where OS disk cache may be warm across repeated launches."
             )
 
@@ -538,7 +538,7 @@ jobs:
                 $rssSamples += $r.rssMb
               }
 
-              $uuid1 = node -e "const DB=require('better-sqlite3'); const db=new DB(process.argv[1],{readonly:true}); const chk=db.pragma('integrity_check',{simple:true}); const jm=db.pragma('journal_mode',{simple:true}); const meta=db.prepare('SELECT database_uuid, schema_version FROM app_metadata LIMIT 1').get(); if(String(chk).toLowerCase()!=='ok') throw new Error('integrity_check='+chk); if(String(jm).toLowerCase()!=='wal') throw new Error('journal_mode='+jm); if(!meta || Number(meta.schema_version)!==2) throw new Error('unexpected schema_version'); console.log(meta.database_uuid); db.close();" "$dbPath"
+              $uuid1 = node -e "const DB=require('better-sqlite3'); const db=new DB(process.argv[1],{readonly:true}); const chk=db.pragma('integrity_check',{simple:true}); const jm=db.pragma('journal_mode',{simple:true}); const meta=db.prepare('SELECT database_uuid, schema_version FROM app_metadata LIMIT 1').get(); if(String(chk).toLowerCase()!=='ok') throw new Error('integrity_check='+chk); if(String(jm).toLowerCase()!=='wal') throw new Error('journal_mode='+jm); if(!meta || Number(meta.schema_version)!==4) throw new Error('unexpected schema_version'); console.log(meta.database_uuid); db.close();" "$dbPath"
               $uuid1 = $uuid1.Trim()
 
               for ($i = 1; $i -le 5; $i++) {
@@ -573,7 +573,7 @@ jobs:
               $rssAvg = [math]::Round((($rssSamples | Measure-Object -Average).Average), 1)
 
               $line1 = "$($target.Name) [$($target.ExpectedMode)]: FirstLaunch(Launcher-to-Ready)=${firstLaunchReady}ms | RepeatedColdFlag(2-5) avg=$($cr.avg)ms med=$($cr.median)ms max=$($cr.max)ms | RepeatedWarmFlag(6-10) avg=$($wr.avg)ms med=$($wr.median)ms max=$($wr.max)ms"
-              $line2 = "  InternalStartup(Startup-to-Ready) avg=$($is.avg)ms med=$($is.median)ms max=$($is.max)ms | ProcessShutdown avg=$($sh.avg)ms max=$($sh.max)ms | TotalSmokeTestExecution avg=$($te.avg)ms max=$($te.max)ms | AvgRSS=${rssAvg}MB | DB UUID=$uuid2 (Schema v2, WAL OK)"
+              $line2 = "  InternalStartup(Startup-to-Ready) avg=$($is.avg)ms med=$($is.median)ms max=$($is.max)ms | ProcessShutdown avg=$($sh.avg)ms max=$($sh.max)ms | TotalSmokeTestExecution avg=$($te.avg)ms max=$($te.max)ms | AvgRSS=${rssAvg}MB | DB UUID=$uuid2 (Schema v4, WAL OK)"
               Write-Host $line1
               Write-Host $line2
               $benchLines += $line1
@@ -606,13 +606,13 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-          $portableZip = "release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip"
-          $fastZip = "release/MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip"
+          $portableZip = "release/MiniTax_Lite_V2.0_Windows_x64_Portable.zip"
+          $fastZip = "release/MiniTax_Lite_V2.0_Windows_x64_Fast_Portable.zip"
           $exeFile = "dist-electron/MiniTax.exe"
           $sums = @(
             ("{0}  MiniTax.exe" -f (Get-FileHash $exeFile -Algorithm SHA256).Hash.ToLowerInvariant()),
-            ("{0}  MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip" -f (Get-FileHash $fastZip -Algorithm SHA256).Hash.ToLowerInvariant()),
-            ("{0}  MiniTax_Lite_V1.1_Windows_x64_Portable.zip" -f (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLowerInvariant())
+            ("{0}  MiniTax_Lite_V2.0_Windows_x64_Fast_Portable.zip" -f (Get-FileHash $fastZip -Algorithm SHA256).Hash.ToLowerInvariant()),
+            ("{0}  MiniTax_Lite_V2.0_Windows_x64_Portable.zip" -f (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLowerInvariant())
           )
           [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path "release").Path "SHA256SUMS.txt"), $sums, $utf8NoBom)
 
@@ -628,12 +628,12 @@ jobs:
           }
 
           $notes = @(
-            "# MiniTax Lite V1.1.0 - Windows x64 Portable Release (SAM-DEV V1.3)",
+            "# MiniTax Lite V2.0.0 - Windows x64 Portable Release (SAM-DEV V1.3)",
             "",
             "## เลือกรุ่นสำหรับติดตั้งใช้งานบน Windows 10 / 11 (64-bit)",
-            "1. รุ่นแนะนำ (เปิดเร็วที่สุด): MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip",
+            "1. รุ่นแนะนำ (เปิดเร็วที่สุด): MiniTax_Lite_V2.0_Windows_x64_Fast_Portable.zip",
             "   - โฟลเดอร์พร้อมรัน (Unpacked Fast Portable) ไม่ต้องเสียเวลาแตกไฟล์ชั่วคราวทุกครั้งที่เปิด",
-            "2. รุ่นไฟล์เดียวพกพา: MiniTax_Lite_V1.1_Windows_x64_Portable.zip",
+            "2. รุ่นไฟล์เดียวพกพา: MiniTax_Lite_V2.0_Windows_x64_Portable.zip",
             "   - แตกไฟล์แล้วได้ MiniTax.exe ไฟล์เดียวสำหรับพกพา",
             "",
             "## วิธีติดตั้งใช้งาน",
@@ -647,8 +647,10 @@ jobs:
             $benchSummary,
             '```',
             "",
-            "## สถานะแพ็กเกจอัปเดตออฟไลน์",
-            "- Update Package ZIP: BLOCKED (ยังไม่สร้างแพ็กเกจลงนามจนกว่าจะตั้งค่า Ed25519 Release Signing Key)",
+            "## สถานะแพ็กเกจอัปเดตออฟไลน์ (สำหรับเครื่องเดิมที่มีข้อมูล V1.1)",
+            "- MiniTax_Lite_V2.0_Windows_x64_Fast_Portable.zip: สำหรับติดตั้งเครื่องใหม่ (ไม่ควรทับโฟลเดอร์ Data/ เดิม)",
+            "- MiniTax_Lite_V2.0_Windows_x64_Update.zip: BLOCKED (ยังไม่สร้างแพ็กเกจลงนามจนกว่าจะตั้งค่า Ed25519 Release Signing Key)",
+            "- การปกป้องข้อมูล: แพ็กเกจอัปเดตจะไม่รวมฐานข้อมูลเปล่า Data/minitax.db หรือไฟล์ config.json ที่จะเขียนทับข้อมูลร้านค้าเดิม",
             "",
             "## ตรวจสอบความถูกต้องไฟล์ (SHA-256)",
             '```',
@@ -657,30 +659,30 @@ jobs:
             $sums[2],
             '```'
           ) -join "`r`n"
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "release").Path "RELEASE_NOTES_V1.1_TH.md"), $notes, $utf8NoBom)
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "release").Path "RELEASE_NOTES_V2.0_TH.md"), $notes, $utf8NoBom)
 
       - name: 16. Upload Windows Portable Build Artifacts and CI Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MiniTax_Lite_V1.1_Windows_x64_Artifacts
+          name: MiniTax_Lite_V2.0_Windows_x64_Artifacts
           if-no-files-found: warn
           path: |
             dist-electron/MiniTax.exe
-            release/MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip
-            release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip
+            release/MiniTax_Lite_V2.0_Windows_x64_Fast_Portable.zip
+            release/MiniTax_Lite_V2.0_Windows_x64_Portable.zip
             release/SHA256SUMS.txt
             release/STARTUP_BENCHMARK.txt
-            release/RELEASE_NOTES_V1.1_TH.md
+            release/RELEASE_NOTES_V2.0_TH.md
             release/ci-diagnostics/**
 
       - name: 17. Publish GitHub Release on authorized version tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          body_path: release/RELEASE_NOTES_V1.1_TH.md
+          body_path: release/RELEASE_NOTES_V2.0_TH.md
           files: |
             dist-electron/MiniTax.exe
-            release/MiniTax_Lite_V1.1_Windows_x64_Fast_Portable.zip
-            release/MiniTax_Lite_V1.1_Windows_x64_Portable.zip
+            release/MiniTax_Lite_V2.0_Windows_x64_Fast_Portable.zip
+            release/MiniTax_Lite_V2.0_Windows_x64_Portable.zip
             release/SHA256SUMS.txt

@@ -5,6 +5,7 @@ import {
   PrintLayoutMode,
   ShopSettings,
 } from '../types/minitax';
+import { formatRamAndStorage } from './masterData';
 
 export const DEFAULT_PRINT_LAYOUT: PrintLayoutMode = 'A4_PORTRAIT_ORIGINAL_AND_COPY';
 
@@ -330,7 +331,8 @@ export interface PlannedSheet {
  */
 export function formatDeviceDetailLines(dev: DeviceIdentifier): string[] {
   const lines: string[] = [];
-  const specs = [dev.brand, dev.model, dev.storageCapacity, dev.color]
+  const ramStorage = formatRamAndStorage(dev.ram, dev.storageCapacity);
+  const specs = [dev.brand, dev.model, ramStorage, dev.color]
     .map((s) => (s ? s.trim() : ''))
     .filter(Boolean)
     .join(' ');
