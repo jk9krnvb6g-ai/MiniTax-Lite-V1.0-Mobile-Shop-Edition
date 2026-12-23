@@ -38,6 +38,13 @@ import {
   toBuddhistYear,
 } from '../utils/finance';
 import {
+  formatThaiDateCompact,
+  formatThaiDateFull,
+  validateThaiDate,
+  validateThaiDateRange,
+} from '../utils/thaiDate';
+import { ThaiDatePicker, ThaiDateRangePicker } from './ui/ThaiDatePicker';
+import {
   DOCUMENT_TYPE_LABELS_TH,
   getPdfExportLimitationNoticeTh,
   isDesktopPdfEngineAvailable,
@@ -220,7 +227,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
       case 'YEARLY':
         return `ปี พ.ศ. ${toBuddhistYear(selectedYear)}`;
       case 'CUSTOM':
-        return `${customStart || '...'} ถึง ${customEnd || '...'}`;
+        return `${customStart ? formatThaiDateFull(customStart) : '...'} ถึง ${customEnd ? formatThaiDateFull(customEnd) : '...'}`;
       case 'ALL_YEARS':
       default:
         return 'ทุกปี';
@@ -405,6 +412,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
   const handleSavePurchaseVat = (e: React.FormEvent) => {
     e.preventDefault();
     if (!onAddPurchaseVat || !invoiceNumber.trim() || !supplierName.trim()) return;
+    if (validateThaiDate(invoiceDate, { required: true, label: 'วันที่ในใบกำกับภาษี' })) return;
 
     const unitPriceSatang = bahtToSatang(purchaseAmountBaht || '0');
     const calc = calculateDocumentTotals(
@@ -485,6 +493,17 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
   };
 
   const handleExportAccountantZip = async () => {
+    if (exportScope === 'CUSTOM') {
+      const rangeCheck = validateThaiDateRange(exportCustomStart, exportCustomEnd, { required: true });
+      if (!rangeCheck.valid) {
+        setExportFeedback({
+          variant: 'error',
+          title: 'ช่วงวันที่ไม่ถูกต้อง',
+          detail: rangeCheck.rangeError || rangeCheck.startError || rangeCheck.endError || 'กรุณาตรวจสอบช่วงวันที่',
+        });
+        return;
+      }
+    }
     setIsExportingZip(true);
     setLastExportResult(null);
     setExportFeedback(null);
@@ -866,31 +885,24 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
                   </select>
                 )}
 
-                {salesPeriod === 'CUSTOM' && (
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="date"
-                      value={customStart}
-                      onChange={(e) => {
-                        setCustomStart(e.target.value);
-                        setTablePage(1);
-                      }}
-                      className="px-2.5 py-1.5 border border-[#E2E8F0] rounded-xl text-xs"
-                    />
-                    <span className="text-xs text-slate-400">ถึง</span>
-                    <input
-                      type="date"
-                      value={customEnd}
-                      onChange={(e) => {
-                        setCustomEnd(e.target.value);
-                        setTablePage(1);
-                      }}
-                      className="px-2.5 py-1.5 border border-[#E2E8F0] rounded-xl text-xs"
-                    />
-                  </div>
-                )}
               </div>
             </div>
+
+            {salesPeriod === 'CUSTOM' && (
+              <div className="pt-3 border-t border-slate-100">
+                <ThaiDateRangePicker
+                  dataTestId="report-sales-date-range"
+                  startDate={customStart}
+                  endDate={customEnd}
+                  size="sm"
+                  onChange={({ startDate: nextStart, endDate: nextEnd }) => {
+                    setCustomStart(nextStart);
+                    setCustomEnd(nextEnd);
+                    setTablePage(1);
+                  }}
+                />
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-2.5">
               <SearchInput
@@ -1289,7 +1301,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
                           </button>
                         </td>
                         <td className="py-2.5 px-4 text-xs text-[#64748B] whitespace-nowrap tabular-nums">
-                          {formatBuddhistDate(doc.issueDate)}
+                          {formatThaiDateCompact(doc.issueDate)}
                         </td>
                         <td className="py-2.5 px-4 max-w-[260px]">
                           <div className="text-xs font-semibold text-[#0F172A] truncate">
@@ -1670,7 +1682,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
                         onClick={() => onViewDocument(d)}
                         className="hover:bg-blue-50/40 cursor-pointer"
                       >
-                        <td className="py-2.5 px-4 tabular-nums">{formatBuddhistDate(d.issueDate)}</td>
+                        <td className="py-2.5 px-4 tabular-nums">{formatThaiDateCompact(d.issueDate)}</td>
                         <td className="py-2.5 px-4 font-mono font-bold text-[#2563EB]">{d.documentNumber}</td>
                         <td className="py-2.5 px-4">{d.buyerSnapshot.name}</td>
                         <td className="py-2.5 px-4 font-mono">{d.buyerSnapshot.taxId || '-'}</td>
@@ -1724,7 +1736,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
                   ) : (
                     periodPurchaseVat.map((r) => (
                       <tr key={r.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-4 tabular-nums">{formatBuddhistDate(r.invoiceDate)}</td>
+                        <td className="py-2.5 px-4 tabular-nums">{formatThaiDateCompact(r.invoiceDate)}</td>
                         <td className="py-2.5 px-4 font-mono font-bold text-slate-800">{r.invoiceNumber}</td>
                         <td className="py-2.5 px-4">{r.supplierName}</td>
                         <td className="py-2.5 px-4 text-slate-600">{r.notes || '-'}</td>
@@ -1801,26 +1813,18 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
             </div>
 
             {exportScope === 'CUSTOM' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">ตั้งแต่วันที่</label>
-                  <input
-                    type="date"
-                    value={exportCustomStart}
-                    onChange={(e) => setExportCustomStart(e.target.value)}
-                    className="w-full px-3 py-2 border border-[#E2E8F0] rounded-xl text-sm bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">ถึงวันที่</label>
-                  <input
-                    type="date"
-                    value={exportCustomEnd}
-                    onChange={(e) => setExportCustomEnd(e.target.value)}
-                    className="w-full px-3 py-2 border border-[#E2E8F0] rounded-xl text-sm bg-white"
-                  />
-                </div>
-              </div>
+              <ThaiDateRangePicker
+                dataTestId="report-export-date-range"
+                startDate={exportCustomStart}
+                endDate={exportCustomEnd}
+                size="md"
+                required
+                clearable={false}
+                onChange={({ startDate: nextStart, endDate: nextEnd }) => {
+                  setExportCustomStart(nextStart);
+                  setExportCustomEnd(nextEnd);
+                }}
+              />
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {exportScope === 'MONTH' && (
@@ -2030,13 +2034,20 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">วันที่ในใบกำกับภาษี *</label>
-                  <input
-                    type="date"
-                    required
+                  <label
+                    htmlFor="report-purchase-invoice-date"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    วันที่ในใบกำกับภาษี *
+                  </label>
+                  <ThaiDatePicker
+                    id="report-purchase-invoice-date"
+                    dataTestId="report-purchase-invoice-date"
                     value={invoiceDate}
-                    onChange={(e) => setInvoiceDate(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                    onChange={setInvoiceDate}
+                    required
+                    size="sm"
+                    ariaLabel="วันที่ในใบกำกับภาษี"
                   />
                 </div>
               </div>

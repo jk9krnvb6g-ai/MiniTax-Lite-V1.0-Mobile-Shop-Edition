@@ -17,11 +17,17 @@ import {
 import {
   bahtToSatang,
   computeDeterministicChecksum,
-  formatBuddhistDate,
   formatSatang,
   formatTaxPeriodThai,
   satangToBaht,
 } from '../utils/finance';
+import {
+  formatThaiDateCompact,
+  isValidIsoDate,
+  isValidIsoMonth,
+  validateThaiDate,
+} from '../utils/thaiDate';
+import { ThaiDatePicker, ThaiMonthPicker } from './ui/ThaiDatePicker';
 
 interface PurchaseVatViewProps {
   settings: ShopSettings;
@@ -112,6 +118,22 @@ export const PurchaseVatView: React.FC<PurchaseVatViewProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
 
+    const invoiceDateErr = validateThaiDate(invoiceDate, {
+      required: true,
+      label: 'วันที่ในใบกำกับภาษีซื้อ',
+    });
+    if (invoiceDateErr) {
+      setErrorMsg(invoiceDateErr);
+      return;
+    }
+    if (receiveDate && !isValidIsoDate(receiveDate)) {
+      setErrorMsg('วันที่รับเอกสารไม่ถูกต้อง กรุณาเลือกหรือกรอกในรูปแบบ วว/ดด/พ.ศ.');
+      return;
+    }
+    if (!isValidIsoMonth(taxPeriod)) {
+      setErrorMsg('กรุณาเลือกงวดเดือนภาษีให้ถูกต้อง');
+      return;
+    }
     if (!invoiceNumber.trim()) {
       setErrorMsg('กรุณาระบุเลขที่ใบกำกับภาษีซื้อของผู้ขาย');
       return;
@@ -247,41 +269,61 @@ export const PurchaseVatView: React.FC<PurchaseVatViewProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label
+              htmlFor="purchase-vat-invoice-date"
+              className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+            >
               วันที่ในใบกำกับภาษีซื้อ *
             </label>
-            <input
-              type="date"
+            <ThaiDatePicker
+              id="purchase-vat-invoice-date"
+              dataTestId="purchase-vat-invoice-date"
               value={invoiceDate}
-              onChange={(e) => {
-                setInvoiceDate(e.target.value);
-                setTaxPeriod(e.target.value.slice(0, 7));
+              onChange={(nextIso) => {
+                setInvoiceDate(nextIso);
+                if (isValidIsoDate(nextIso)) {
+                  setTaxPeriod(nextIso.slice(0, 7));
+                }
               }}
-              className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+              required
+              size="sm"
+              ariaLabel="วันที่ในใบกำกับภาษีซื้อ"
             />
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label
+              htmlFor="purchase-vat-receive-date"
+              className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+            >
               วันที่รับเอกสาร
             </label>
-            <input
-              type="date"
+            <ThaiDatePicker
+              id="purchase-vat-receive-date"
+              dataTestId="purchase-vat-receive-date"
               value={receiveDate}
-              onChange={(e) => setReceiveDate(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+              onChange={setReceiveDate}
+              clearable
+              size="sm"
+              ariaLabel="วันที่รับเอกสาร"
             />
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              งวดเดือนภาษีที่ใช้สิทธิ์ (YYYY-MM) *
+            <label
+              htmlFor="purchase-vat-tax-period"
+              className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+            >
+              งวดเดือนภาษีที่ใช้สิทธิ์ *
             </label>
-            <input
-              type="month"
+            <ThaiMonthPicker
+              id="purchase-vat-tax-period"
+              dataTestId="purchase-vat-tax-period"
               value={taxPeriod}
-              onChange={(e) => setTaxPeriod(e.target.value)}
-              className="w-full px-3 py-2 font-mono border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950"
+              onChange={setTaxPeriod}
+              required
+              size="sm"
+              ariaLabel="งวดเดือนภาษีที่ใช้สิทธิ์"
             />
           </div>
 
@@ -539,8 +581,8 @@ export const PurchaseVatView: React.FC<PurchaseVatViewProps> = ({
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {filteredRecords.map((rec) => (
                 <tr key={rec.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    {formatBuddhistDate(rec.invoiceDate)}
+                  <td className="py-3 px-4 whitespace-nowrap tabular-nums">
+                    {formatThaiDateCompact(rec.invoiceDate)}
                   </td>
                   <td className="py-3 px-3 font-mono">{rec.taxPeriod}</td>
                   <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">

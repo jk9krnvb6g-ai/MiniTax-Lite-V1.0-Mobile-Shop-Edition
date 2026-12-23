@@ -48,6 +48,7 @@ import {
   formatBuddhistDate,
   formatSatang,
 } from '../utils/finance';
+import { formatThaiDateCompact } from '../utils/thaiDate';
 import { DOCUMENT_TYPE_LABELS_TH } from '../utils/documentLabels';
 import {
   aggregateTopBrands,
@@ -1084,7 +1085,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-4 text-xs text-[#64748B] whitespace-nowrap tabular-nums">
-                      {formatBuddhistDate(doc.issueDate)}
+                      {formatThaiDateCompact(doc.issueDate)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono font-bold tabular-nums text-[#0F172A] whitespace-nowrap">
                       ฿{formatSatang(doc.grandTotalSatang)}

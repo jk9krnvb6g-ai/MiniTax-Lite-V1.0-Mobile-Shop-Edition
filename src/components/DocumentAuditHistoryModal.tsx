@@ -15,7 +15,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { AuditLogRecord, FinancialDocument } from '../types/minitax';
-import { formatBuddhistDate } from '../utils/finance';
+import { formatThaiTimestampBangkok } from '../utils/thaiDate';
 import {
   formatAuditValuesPreview,
   getAuditActionLabelTh,
@@ -31,10 +31,7 @@ interface DocumentAuditHistoryModalProps {
 }
 
 function formatThaiTimestamp(iso: string): string {
-  if (!iso) return '-';
-  const datePart = iso.slice(0, 10);
-  const timePart = iso.slice(11, 19);
-  return `${formatBuddhistDate(datePart, true)}${timePart ? ` เวลา ${timePart} น.` : ''}`;
+  return formatThaiTimestampBangkok(iso);
 }
 
 function getActionMeta(action: string): {

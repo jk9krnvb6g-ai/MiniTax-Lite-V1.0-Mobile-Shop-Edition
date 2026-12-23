@@ -43,6 +43,8 @@ import {
   ShopSettings,
 } from '../types/minitax';
 import { formatBuddhistDate, formatSatang } from '../utils/finance';
+import { formatThaiDateCompact } from '../utils/thaiDate';
+import { ThaiDatePicker } from './ui/ThaiDatePicker';
 import {
   DOCUMENT_TYPE_LABELS_TH,
   getPdfExportLimitationNoticeTh,
@@ -715,12 +717,21 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
               <label htmlFor="history-filter-start" className="block text-xs font-medium text-slate-600 mb-1">
                 ตั้งแต่วันที่
               </label>
-              <input
+              <ThaiDatePicker
                 id="history-filter-start"
-                type="date"
+                dataTestId="history-filter-start"
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs"
+                onChange={setStartDate}
+                clearable
+                size="sm"
+                maxDate={endDate || undefined}
+                placeholder="วันเริ่มต้น (วว/ดด/พ.ศ.)"
+                ariaLabel="ตั้งแต่วันที่"
+                error={
+                  startDate && endDate && startDate > endDate
+                    ? 'วันเริ่มต้นต้องไม่มากกว่าวันสิ้นสุด'
+                    : null
+                }
               />
             </div>
 
@@ -728,12 +739,16 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
               <label htmlFor="history-filter-end" className="block text-xs font-medium text-slate-600 mb-1">
                 ถึงวันที่
               </label>
-              <input
+              <ThaiDatePicker
                 id="history-filter-end"
-                type="date"
+                dataTestId="history-filter-end"
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs"
+                onChange={setEndDate}
+                clearable
+                size="sm"
+                minDate={startDate || undefined}
+                placeholder="วันสิ้นสุด (วว/ดด/พ.ศ.)"
+                ariaLabel="ถึงวันที่"
               />
             </div>
 
@@ -1025,8 +1040,8 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-3 px-2.5 text-xs text-slate-700 whitespace-nowrap">
-                        {formatBuddhistDate(doc.issueDate)}
+                      <td className="py-3 px-2.5 text-xs text-slate-700 whitespace-nowrap tabular-nums">
+                        {formatThaiDateCompact(doc.issueDate)}
                       </td>
 
                       <td className="py-3 px-2.5 min-w-[140px]">
