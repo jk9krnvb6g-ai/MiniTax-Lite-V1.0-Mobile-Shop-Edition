@@ -211,7 +211,11 @@ function renderPanelHtml(params: {
                 const detailLines = formatDeviceDetailLines(dev);
                 if (detailLines.length === 0) return '';
                 return `<div class="device-group">${detailLines
-                  .map((lineText) => `<div class="device-detail-line">${escapeHtml(lineText)}</div>`)
+                  .map((lineText, lIdx) =>
+                    lIdx === 0 && dev.brand && dev.brand.trim() && lineText.startsWith(dev.brand.trim())
+                      ? `<div class="device-detail-line"><strong>${escapeHtml(dev.brand.trim())}</strong>${escapeHtml(lineText.slice(dev.brand.trim().length))}</div>`
+                      : `<div class="device-detail-line">${escapeHtml(lineText)}</div>`
+                  )
                   .join('')}</div>`;
               })
               .join('')}</div>`
@@ -430,7 +434,7 @@ export function buildBulkPrintableDocumentHtml(params: {
       padding: 0;
       background: #ffffff;
       color: #0f172a;
-      font-family: 'Sarabun', 'Leelawadee UI', 'Tahoma', 'Noto Sans Thai', sans-serif;
+      font-family: 'Noto Sans Thai', 'Sarabun', 'Leelawadee UI', 'Tahoma', sans-serif;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }

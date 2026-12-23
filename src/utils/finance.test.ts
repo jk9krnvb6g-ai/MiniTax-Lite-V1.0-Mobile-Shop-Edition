@@ -11,8 +11,10 @@ import {
   validateDocumentForIssuance
 } from './finance';
 import {
+  encodeUint8ArrayToBase64,
   generateDocumentPdfBytes,
-  getCanonicalPdfRelativePath
+  getCanonicalPdfRelativePath,
+  PdfEngineUnavailableError,
 } from './pdfEngine';
 import { FinancialDocument, SequenceRecord, ShopSettings } from '../types/minitax';
 
@@ -269,14 +271,31 @@ test('5. Real PDF Binary Generation (%PDF-1.4 header & %%EOF trailer) and Canoni
   const canonicalPath = getCanonicalPdfRelativePath(sampleDoc);
   assert.equal(canonicalPath, 'Documents/2569/11/TR-2569-000001.pdf');
 
-  const pdfBytes = await generateDocumentPdfBytes(sampleDoc, DEFAULT_SHOP_SETTINGS, 'ORIGINAL');
-  assert.ok(pdfBytes instanceof Uint8Array);
-  assert.ok(pdfBytes.byteLength > 500);
+  // Non-Electron runtime must NOT fall back to Legacy ASCII/Courier PDF
+  await assert.rejects(
+    () => generateDocumentPdfBytes(sampleDoc, DEFAULT_SHOP_SETTINGS, 'ORIGINAL'),
+    (err: unknown) => err instanceof PdfEngineUnavailableError
+  );
 
-  const asciiText = new TextDecoder('ascii').decode(pdfBytes);
-  assert.ok(asciiText.startsWith('%PDF-1.4'));
-  assert.ok(asciiText.includes('xref'));
-  assert.ok(asciiText.trimEnd().endsWith('%%EOF'));
+  // With Electron PDF Engine bridge mocked, valid PDF bytes flow through cleanly
+  const stubPdf = new TextEncoder().encode('%PDF-1.4\n%MiniTax-Electron-Mock\n%%EOF\n');
+  const prevWin = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    minitaxElectronAPI: {
+      renderHtmlToPdf: async () => ({
+        ok: true,
+        pdfBytesBase64: encodeUint8ArrayToBase64(stubPdf),
+      }),
+    },
+  };
+  try {
+    const pdfBytes = await generateDocumentPdfBytes(sampleDoc, DEFAULT_SHOP_SETTINGS, 'ORIGINAL');
+    assert.ok(pdfBytes instanceof Uint8Array);
+    assert.ok(new TextDecoder('ascii').decode(pdfBytes).startsWith('%PDF-1.4'));
+  } finally {
+    if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWin;
+  }
 });
 
 test('6. Sequence High-Water Mark Reconciliation & Ed25519 Signature Verification', () => {

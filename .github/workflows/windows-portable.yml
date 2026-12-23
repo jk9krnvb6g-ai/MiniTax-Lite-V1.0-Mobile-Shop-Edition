@@ -77,12 +77,20 @@ jobs:
           $targets = @(
             "dist-electron/MiniTax.exe",
             "dist-electron/win-unpacked/MiniTax.exe",
-            "dist-electron/win-unpacked/resources/app.asar"
+            "dist-electron/win-unpacked/resources/app.asar",
+            "dist-electron/win-unpacked/resources/fonts/NotoSansThai-Regular.ttf",
+            "dist-electron/win-unpacked/resources/fonts/NotoSansThai-Bold.ttf",
+            "dist/fonts/NotoSansThai-Regular.ttf",
+            "dist/fonts/NotoSansThai-Bold.ttf"
           )
           foreach ($t in $targets) {
             if (-not (Test-Path -LiteralPath $t -PathType Leaf)) {
               throw "Build failed: required artifact missing at $t"
             }
+          }
+          $maintSrc = Get-Content -LiteralPath "src/utils/maintenance.ts" -Raw
+          if ($maintSrc -notmatch "MINITAX_BUILD_REVISION") {
+            throw "Build failed: MINITAX_BUILD_REVISION missing from src/utils/maintenance.ts"
           }
           foreach ($exe in @("dist-electron/MiniTax.exe", "dist-electron/win-unpacked/MiniTax.exe")) {
             $item = Get-Item -LiteralPath $exe
@@ -101,6 +109,7 @@ jobs:
             }
             Write-Host ("Verified {0}: {1:N1} MB (PE MZ header OK)" -f $exe, ($item.Length / 1MB))
           }
+          Write-Host "Verified bundled Noto Sans Thai offline fonts and MINITAX_BUILD_REVISION."
 
       - name: 11. Assemble Single Portable and Fast Portable Directories
         shell: pwsh

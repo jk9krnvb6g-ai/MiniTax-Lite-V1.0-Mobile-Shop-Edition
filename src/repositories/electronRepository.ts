@@ -145,7 +145,58 @@ export interface MinitaxElectronBridge {
     htmlContent?: string;
     pdfBytesBase64?: string;
     returnPdfBytes?: boolean;
-  }) => Promise<{ ok: boolean; savedPath?: string; pdfBytesBase64?: string; error?: string }>;
+    overwrite?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    savedPath?: string;
+    preservedExisting?: boolean;
+    pdfBytesBase64?: string;
+    error?: string;
+  }>;
+  renderHtmlToPdf?: (payload: {
+    htmlContent: string;
+    defaultFileName?: string;
+    relativePath?: string;
+    printLayout?: PrintLayoutMode;
+    landscape?: boolean;
+    pageSize?: 'A4' | 'A5';
+    saveAsDialog?: boolean;
+    returnPdfBytes?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    savedPath?: string;
+    canceled?: boolean;
+    pdfBytesBase64?: string;
+    error?: string;
+  }>;
+  saveBinaryFile?: (payload: {
+    defaultFileName: string;
+    relativePath?: string;
+    bytesBase64: string;
+    filters?: Array<{ name: string; extensions: string[] }>;
+    saveAsDialog?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    savedPath?: string;
+    canceled?: boolean;
+    error?: string;
+  }>;
+  readAttachmentFile?: (relativePath: string) => Promise<{
+    ok: boolean;
+    exists: boolean;
+    fileName?: string;
+    bytesBase64?: string;
+    sizeBytes?: number;
+    error?: string;
+  }>;
+  checkFileExists?: (relativePath: string) => Promise<{
+    ok: boolean;
+    exists: boolean;
+    fullPath?: string;
+    sizeBytes?: number;
+  }>;
+  openPath?: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
+  showItemInFolder?: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
   runBackupNow?: () => Promise<{ ok: boolean; backupFilePath?: string }>;
   selectFolder?: () => Promise<string | null>;
   verifyUpdatePackage?: (

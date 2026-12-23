@@ -15,6 +15,10 @@ import {
   CheckCircle2,
   AlertTriangle,
   X,
+  FileDown,
+  FolderOpen,
+  ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 import {
   DocumentStatus,
@@ -40,8 +44,16 @@ import {
 } from '../utils/exportEngine';
 import {
   DOCUMENT_TYPE_LABELS_TH,
-  downloadBulkCombinedPdfFile,
+  getPdfExportLimitationNoticeTh,
+  isDesktopPdfEngineAvailable,
 } from '../utils/pdfEngine';
+import {
+  downloadNetVatEstimateReportPdf,
+  downloadPurchaseVatReportPdf,
+  downloadSalesSummaryReportPdf,
+  downloadSalesVatReportPdf,
+} from '../utils/reportEngine';
+import { getElectronBridge } from '../repositories/electronRepository';
 import {
   aggregateTopBrands,
   aggregateTopCustomers,
@@ -164,12 +176,29 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
   const [attachmentFileName, setAttachmentFileName] = useState('');
 
   // Group C: Accountant export state
-  const [exportScope, setExportScope] = useState<'MONTH' | 'YEAR'>('MONTH');
+  const [exportScope, setExportScope] = useState<'MONTH' | 'YEAR' | 'CUSTOM'>('MONTH');
+  const [exportCustomStart, setExportCustomStart] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [exportCustomEnd, setExportCustomEnd] = useState<string>(referenceToday);
   const [isExportingZip, setIsExportingZip] = useState(false);
+  const [zipProgress, setZipProgress] = useState<{ step: string; current: number; total: number } | null>(null);
   const [lastExportResult, setLastExportResult] = useState<{
     fileName: string;
+    savedPath?: string;
     pdfCount: number;
+    attachmentCount: number;
+    missingCount: number;
+    complete: boolean;
     warnings: string[];
+  } | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<{
+    variant: 'success' | 'error' | 'warning';
+    title: string;
+    detail?: string;
+    savedPath?: string;
+    retryAction?: 'SALES_EXCEL' | 'SALES_PDF' | 'VAT_SALES_PDF' | 'VAT_PURCHASE_PDF' | 'VAT_NET_PDF' | 'ZIP';
   } | null>(null);
 
   const availableYears = useMemo(() => {
@@ -445,31 +474,85 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
     setShowAddPurchaseModal(false);
   };
 
+  const activeFilterSummaryText = useMemo(() => {
+    if (activeChips.length === 0) return 'ทั้งหมด (ไม่กรองเพิ่มเติม)';
+    return activeChips.map((c) => c.label).join(' · ');
+  }, [activeChips]);
+
+  const handleOpenSavedPath = async (targetPath: string) => {
+    const bridge = getElectronBridge();
+    if (bridge?.openPath) {
+      await bridge.openPath(targetPath);
+    }
+  };
+
+  const handleShowInFolder = async (targetPath: string) => {
+    const bridge = getElectronBridge();
+    if (bridge?.showItemInFolder) {
+      await bridge.showItemInFolder(targetPath);
+    }
+  };
+
   const handleExportAccountantZip = async () => {
     setIsExportingZip(true);
     setLastExportResult(null);
+    setExportFeedback(null);
+    setZipProgress({ step: 'กำลังเตรียมข้อมูล...', current: 0, total: 1 });
     try {
+      const desktopReady = isDesktopPdfEngineAvailable();
       const result = await generateAccountantExportPackageZip({
         settings,
         documents,
         purchaseVatRecords,
-        periodKey: periodPrefix,
+        periodKey: exportScope === 'CUSTOM' ? undefined : periodPrefix,
+        customRange:
+          exportScope === 'CUSTOM'
+            ? { startDate: exportCustomStart, endDate: exportCustomEnd }
+            : undefined,
+        saveAsDialog: desktopReady,
+        onProgress: (p) => setZipProgress(p),
       });
+      if (result.canceled) return;
       setLastExportResult(result);
+    } catch (err) {
+      setExportFeedback({
+        variant: 'error',
+        title: 'ไม่สามารถสร้างชุดเอกสารบัญชี (ZIP) ได้',
+        detail: err instanceof Error ? err.message : String(err),
+        retryAction: 'ZIP',
+      });
     } finally {
       setIsExportingZip(false);
+      setZipProgress(null);
     }
   };
 
   const handleExportFilteredExcel = async () => {
     if (salesFilteredDocs.length === 0) return;
     setExportingExcel(true);
+    setExportFeedback(null);
     try {
-      await exportDocumentsToExcel(
+      const res = await exportDocumentsToExcel(
         settings,
         salesFilteredDocs,
-        `รายงานยอดขาย_${salesPeriod}_${referenceToday}_${salesFilteredDocs.length}ฉบับ.xlsx`
+        `รายงานสรุปยอดขาย_${salesPeriod}_${referenceToday}_${salesFilteredDocs.length}ฉบับ.xlsx`,
+        periodLabel,
+        { saveAsDialog: isDesktopPdfEngineAvailable() }
       );
+      if (res.canceled) return;
+      setExportFeedback({
+        variant: 'success',
+        title: `ส่งออก Excel สรุปยอดขายสำเร็จ (${salesFilteredDocs.length} เอกสาร · 6 แผ่นงาน)`,
+        detail: `${periodLabel} · ${res.savedPath || res.fileName}`,
+        savedPath: res.savedPath,
+      });
+    } catch (err) {
+      setExportFeedback({
+        variant: 'error',
+        title: 'ไม่สามารถส่งออกไฟล์ Excel ได้',
+        detail: err instanceof Error ? err.message : String(err),
+        retryAction: 'SALES_EXCEL',
+      });
     } finally {
       setExportingExcel(false);
     }
@@ -478,16 +561,94 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
   const handleExportFilteredPdf = async () => {
     if (salesFilteredDocs.length === 0) return;
     setExportingPdf(true);
+    setExportFeedback(null);
     try {
-      await downloadBulkCombinedPdfFile(
-        salesFilteredDocs,
+      const res = await downloadSalesSummaryReportPdf({
         settings,
-        'ORIGINAL',
-        settings.printLayout || 'A4_PORTRAIT_ORIGINAL_AND_COPY'
-      );
+        documents: salesFilteredDocs,
+        periodLabel,
+        filterSummary: activeFilterSummaryText,
+        fileName: `รายงานสรุปยอดขาย_${salesPeriod}_${referenceToday}_${salesFilteredDocs.length}ฉบับ.pdf`,
+        saveAsDialog: isDesktopPdfEngineAvailable(),
+      });
+      if (res.canceled) return;
+      setExportFeedback({
+        variant: 'success',
+        title: `ส่งออกรายงานสรุปยอดขาย PDF สำเร็จ (${salesFilteredDocs.length} เอกสาร)`,
+        detail: `${periodLabel} · ${res.savedPath || res.fileName}`,
+        savedPath: res.savedPath,
+      });
+    } catch (err) {
+      setExportFeedback({
+        variant: 'error',
+        title: 'ไม่สามารถส่งออกรายงาน PDF ได้',
+        detail: err instanceof Error ? err.message : String(err),
+        retryAction: 'SALES_PDF',
+      });
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const handleExportVatPdf = async (kind: 'VAT_SALES_PDF' | 'VAT_PURCHASE_PDF' | 'VAT_NET_PDF') => {
+    setExportingPdf(true);
+    setExportFeedback(null);
+    const vatPeriodText = formatTaxPeriodThai(monthPeriodKey);
+    const desktopReady = isDesktopPdfEngineAvailable();
+    try {
+      let res: { fileName: string; savedPath?: string; canceled?: boolean };
+      if (kind === 'VAT_SALES_PDF') {
+        res = await downloadSalesVatReportPdf({
+          settings,
+          documents: outputVatDocs,
+          periodLabel: vatPeriodText,
+          fileName: `04_รายงานภาษีขาย_${monthPeriodKey}.pdf`,
+          saveAsDialog: desktopReady,
+        });
+      } else if (kind === 'VAT_PURCHASE_PDF') {
+        res = await downloadPurchaseVatReportPdf({
+          settings,
+          records: periodPurchaseVat,
+          periodLabel: vatPeriodText,
+          fileName: `06_รายงานภาษีซื้อ_${monthPeriodKey}.pdf`,
+          saveAsDialog: desktopReady,
+        });
+      } else {
+        res = await downloadNetVatEstimateReportPdf({
+          settings,
+          documents: outputVatDocs,
+          purchaseVatRecords: periodPurchaseVat,
+          periodLabel: vatPeriodText,
+          fileName: `10_สรุปประมาณการภาษีสุทธิ_${monthPeriodKey}.pdf`,
+          saveAsDialog: desktopReady,
+        });
+      }
+      if (res.canceled) return;
+      setExportFeedback({
+        variant: 'success',
+        title: `ส่งออกไฟล์ ${res.fileName} สำเร็จ`,
+        detail: `${vatPeriodText} · ${res.savedPath || res.fileName}`,
+        savedPath: res.savedPath,
+      });
+    } catch (err) {
+      setExportFeedback({
+        variant: 'error',
+        title: 'ไม่สามารถส่งออกรายงานภาษี PDF ได้',
+        detail: err instanceof Error ? err.message : String(err),
+        retryAction: kind,
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleRetryExport = () => {
+    const action = exportFeedback?.retryAction;
+    if (action === 'SALES_EXCEL') void handleExportFilteredExcel();
+    else if (action === 'SALES_PDF') void handleExportFilteredPdf();
+    else if (action === 'VAT_SALES_PDF' || action === 'VAT_PURCHASE_PDF' || action === 'VAT_NET_PDF') {
+      void handleExportVatPdf(action);
+    } else if (action === 'ZIP') void handleExportAccountantZip();
   };
 
   const toggleDocType = (t: DocumentType) => {
@@ -519,6 +680,79 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
         icon={BarChart3}
         iconTone="blue"
       />
+
+      {!isDesktopPdfEngineAvailable() && getPdfExportLimitationNoticeTh() && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>{getPdfExportLimitationNoticeTh()}</span>
+        </div>
+      )}
+
+      {exportFeedback && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            exportFeedback.variant === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : exportFeedback.variant === 'warning'
+              ? 'border-amber-200 bg-amber-50 text-amber-900'
+              : 'border-rose-200 bg-rose-50 text-rose-900'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            {exportFeedback.variant === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0">
+              <div className="font-bold">{exportFeedback.title}</div>
+              {exportFeedback.detail && (
+                <div className="opacity-85 break-all mt-0.5">{exportFeedback.detail}</div>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {exportFeedback.savedPath && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenSavedPath(exportFeedback.savedPath!)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold hover:bg-slate-50"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  เปิดไฟล์
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleShowInFolder(exportFeedback.savedPath!)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold hover:bg-slate-50"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  เปิดโฟลเดอร์
+                </button>
+              </>
+            )}
+            {exportFeedback.retryAction && (
+              <button
+                type="button"
+                onClick={handleRetryExport}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                ลองใหม่
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setExportFeedback(null)}
+              className="p-1 opacity-70 hover:opacity-100"
+              aria-label="ปิดการแจ้งเตือน"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 3 Report Groups Selector */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1303,7 +1537,9 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
                   void exportDocumentsToExcel(
                     settings,
                     outputVatDocs,
-                    `01_รายงานภาษีขาย_${monthPeriodKey}.xlsx`
+                    `03_รายงานภาษีขาย_${monthPeriodKey}.xlsx`,
+                    formatTaxPeriodThai(monthPeriodKey),
+                    { saveAsDialog: isDesktopPdfEngineAvailable() }
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold"
@@ -1313,17 +1549,45 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
               </button>
               <button
                 type="button"
+                disabled={exportingPdf}
+                onClick={() => void handleExportVatPdf('VAT_SALES_PDF')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold disabled:opacity-50"
+              >
+                <FileDown className="w-3.5 h-3.5 text-blue-600" />
+                PDF ภาษีขาย
+              </button>
+              <button
+                type="button"
                 onClick={() =>
                   void exportPurchaseVatToExcel(
                     settings,
                     periodPurchaseVat,
-                    `03_รายงานภาษีซื้อ_${monthPeriodKey}.xlsx`
+                    `05_รายงานภาษีซื้อ_${monthPeriodKey}.xlsx`,
+                    formatTaxPeriodThai(monthPeriodKey)
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                 Excel ภาษีซื้อ
+              </button>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={() => void handleExportVatPdf('VAT_PURCHASE_PDF')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold disabled:opacity-50"
+              >
+                <FileDown className="w-3.5 h-3.5 text-blue-600" />
+                PDF ภาษีซื้อ
+              </button>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={() => void handleExportVatPdf('VAT_NET_PDF')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold disabled:opacity-50"
+              >
+                <FileDown className="w-3.5 h-3.5 text-purple-600" />
+                PDF ประมาณการสุทธิ
               </button>
             </div>
           </div>
@@ -1500,8 +1764,8 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
             </p>
           </div>
 
-          <div className="p-5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl max-w-xl space-y-4">
-            <div className="flex items-center gap-3">
+          <div className="p-5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl max-w-2xl space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setExportScope('MONTH')}
@@ -1524,39 +1788,73 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
               >
                 ส่งออกรายปี
               </button>
+              <button
+                type="button"
+                onClick={() => setExportScope('CUSTOM')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border ${
+                  exportScope === 'CUSTOM'
+                    ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                    : 'bg-white text-slate-700 border-[#E2E8F0]'
+                }`}
+              >
+                กำหนดช่วงวันที่เอง
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {exportScope === 'MONTH' && (
+            {exportScope === 'CUSTOM' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">เลือกเดือน</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">ตั้งแต่วันที่</label>
+                  <input
+                    type="date"
+                    value={exportCustomStart}
+                    onChange={(e) => setExportCustomStart(e.target.value)}
+                    className="w-full px-3 py-2 border border-[#E2E8F0] rounded-xl text-sm bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">ถึงวันที่</label>
+                  <input
+                    type="date"
+                    value={exportCustomEnd}
+                    onChange={(e) => setExportCustomEnd(e.target.value)}
+                    className="w-full px-3 py-2 border border-[#E2E8F0] rounded-xl text-sm bg-white"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {exportScope === 'MONTH' && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">เลือกเดือน</label>
+                    <select
+                      value={selectedMonth}
+                      onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                      className="w-full px-3 py-2 border border-[#E2E8F0] rounded-xl text-sm bg-white font-semibold"
+                    >
+                      {THAI_MONTH_NAMES.map((name, idx) => (
+                        <option key={idx + 1} value={idx + 1}>{name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">เลือกปี พ.ศ.</label>
                   <select
-                    value={selectedMonth}
-                    onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                    value={selectedYear}
+                    onChange={(e) => setSelectedYear(Number(e.target.value))}
                     className="w-full px-3 py-2 border border-[#E2E8F0] rounded-xl text-sm bg-white font-semibold"
                   >
-                    {THAI_MONTH_NAMES.map((name, idx) => (
-                      <option key={idx + 1} value={idx + 1}>{name}</option>
+                    {availableYears.map((y) => (
+                      <option key={y} value={y}>พ.ศ. {toBuddhistYear(y)}</option>
                     ))}
                   </select>
                 </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">เลือกปี พ.ศ.</label>
-                <select
-                  value={selectedYear}
-                  onChange={(e) => setSelectedYear(Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-[#E2E8F0] rounded-xl text-sm bg-white font-semibold"
-                >
-                  {availableYears.map((y) => (
-                    <option key={y} value={y}>พ.ศ. {toBuddhistYear(y)}</option>
-                  ))}
-                </select>
               </div>
-            </div>
+            )}
 
-            <div className="pt-2">
+            <div className="pt-2 space-y-3">
               <button
                 type="button"
                 disabled={isExportingZip}
@@ -1566,16 +1864,77 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
                 <FolderArchive className="w-5 h-5" />
                 {isExportingZip ? 'กำลังสร้างชุดเอกสารบัญชี...' : 'ส่งออกชุดเอกสารบัญชี'}
               </button>
+
+              {zipProgress && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span className="truncate">{zipProgress.step}</span>
+                    <span className="font-mono tabular-nums shrink-0 ml-2">
+                      {zipProgress.current}/{Math.max(1, zipProgress.total)}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#2563EB] transition-all duration-150"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round((zipProgress.current / Math.max(1, zipProgress.total)) * 100)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {lastExportResult && (
               <div className="space-y-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 rounded-xl">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>
-                    ดาวน์โหลด {lastExportResult.fileName} สำเร็จ (รวมไฟล์ PDF จริง{' '}
-                    {lastExportResult.pdfCount} ฉบับ)
-                  </span>
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 text-xs font-semibold border px-3.5 py-2.5 rounded-xl ${
+                    lastExportResult.complete
+                      ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                      : 'text-amber-900 bg-amber-50 border-amber-200'
+                  }`}
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    {lastExportResult.complete ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <div>
+                        {lastExportResult.complete
+                          ? `สร้างชุดเอกสารครบถ้วน: ${lastExportResult.fileName}`
+                          : `สร้างไฟล์ ${lastExportResult.fileName} แล้ว (ยังไม่ครบถ้วน · ขาด ${lastExportResult.missingCount} รายการ)`}
+                      </div>
+                      <div className="font-normal opacity-90 mt-0.5 break-all">
+                        สำเนา PDF {lastExportResult.pdfCount} ฉบับ · หลักฐานภาษีซื้อ {lastExportResult.attachmentCount} ไฟล์
+                        {lastExportResult.savedPath ? ` · ${lastExportResult.savedPath}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  {lastExportResult.savedPath && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenSavedPath(lastExportResult.savedPath!)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        เปิดไฟล์
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleShowInFolder(lastExportResult.savedPath!)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold"
+                      >
+                        <FolderOpen className="w-3 h-3" />
+                        เปิดโฟลเดอร์
+                      </button>
+                    </div>
+                  )}
                 </div>
                 {lastExportResult.warnings.map((w, idx) => (
                   <div
@@ -1592,7 +1951,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
 
           <div className="border-t border-[#E2E8F0] pt-4">
             <div className="text-xs font-semibold text-slate-500 mb-2">
-              หรือดาวน์โหลดเฉพาะไฟล์ Excel แยกตามประเภท ({formatTaxPeriodThai(monthPeriodKey)}):
+              หรือดาวน์โหลดเฉพาะไฟล์ Excel / PDF แยกตามประเภท ({formatTaxPeriodThai(monthPeriodKey)}):
             </div>
             <div className="flex flex-wrap gap-2">
               <button
@@ -1601,13 +1960,15 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
                   void exportDocumentsToExcel(
                     settings,
                     outputVatDocs,
-                    `01_รายงานภาษีขาย_${monthPeriodKey}.xlsx`
+                    `03_รายงานภาษีขาย_${monthPeriodKey}.xlsx`,
+                    formatTaxPeriodThai(monthPeriodKey),
+                    { saveAsDialog: isDesktopPdfEngineAvailable() }
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 border border-[#E2E8F0] rounded-xl text-xs font-semibold text-slate-700"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                01_รายงานภาษีขาย.xlsx
+                03_รายงานภาษีขาย.xlsx
               </button>
               <button
                 type="button"
@@ -1615,13 +1976,23 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
                   void exportPurchaseVatToExcel(
                     settings,
                     periodPurchaseVat,
-                    `03_รายงานภาษีซื้อ_${monthPeriodKey}.xlsx`
+                    `05_รายงานภาษีซื้อ_${monthPeriodKey}.xlsx`,
+                    formatTaxPeriodThai(monthPeriodKey)
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 border border-[#E2E8F0] rounded-xl text-xs font-semibold text-slate-700"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                03_รายงานภาษีซื้อ.xlsx
+                05_รายงานภาษีซื้อ.xlsx
+              </button>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={() => void handleExportVatPdf('VAT_NET_PDF')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 border border-[#E2E8F0] rounded-xl text-xs font-semibold text-slate-700 disabled:opacity-50"
+              >
+                <FileDown className="w-3.5 h-3.5 text-purple-600" />
+                10_สรุปประมาณการภาษีสุทธิ.pdf
               </button>
             </div>
           </div>

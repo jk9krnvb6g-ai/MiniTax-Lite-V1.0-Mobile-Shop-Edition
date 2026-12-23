@@ -10,6 +10,8 @@ import {
   downloadBulkCombinedPdfFile,
   downloadDocumentPdfFile,
   DOCUMENT_TYPE_LABELS_TH,
+  getPdfExportLimitationNoticeTh,
+  isDesktopPdfEngineAvailable,
 } from '../utils/pdfEngine';
 import {
   DEFAULT_PRINT_LAYOUT,
@@ -175,15 +177,18 @@ export const A4DocumentPreviewModal: React.FC<A4DocumentPreviewModalProps> = ({
           description: result.fileName,
         });
       } else {
-        const fileName = await downloadDocumentPdfFile(
+        const savedTarget = await downloadDocumentPdfFile(
           primaryDoc,
           effectiveSettings,
           copyMode,
-          printLayout
+          printLayout,
+          { saveAsDialog: isDesktopPdfEngineAvailable() }
         );
+        if (!savedTarget) return;
         onNotifyToast?.({
           variant: 'success',
-          title: `สร้างไฟล์ PDF สำเร็จ (${fileName})`,
+          title: 'สร้างไฟล์ PDF สำเร็จ',
+          description: savedTarget,
         });
       }
     } catch (err) {
@@ -304,6 +309,12 @@ export const A4DocumentPreviewModal: React.FC<A4DocumentPreviewModalProps> = ({
               </button>
             </div>
           </div>
+
+          {!isDesktopPdfEngineAvailable() && getPdfExportLimitationNoticeTh() && (
+            <div className="px-5 py-2 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
+              {getPdfExportLimitationNoticeTh()}
+            </div>
+          )}
 
           {hasHalfPageMultiSheetOverflow && (
             <div className="px-5 py-2 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">

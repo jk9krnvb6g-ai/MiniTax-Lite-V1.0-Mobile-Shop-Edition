@@ -24,12 +24,13 @@
 
 const PROCESS_START_NS = process.hrtime.bigint();
 
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const https = require('https');
 const crypto = require('crypto');
+const { pathToFileURL } = require('url');
 const maintenance = require('./maintenanceEngine.cjs');
 
 const STARTUP_MILESTONE_NAMES = [
@@ -3563,16 +3564,160 @@ if (app && !isUpdaterMode) {
       return clearAllDataInDb(db, dirs);
     });
 
+    function resolveBundledFontsDir() {
+      const candidates = [
+        path.join(process.resourcesPath || '', 'fonts'),
+        path.join(__dirname, '..', 'dist', 'fonts'),
+        path.join(__dirname, '..', 'public', 'fonts')
+      ];
+      for (const dir of candidates) {
+        if (dir && fs.existsSync(path.join(dir, 'NotoSansThai-Regular.ttf'))) {
+          return dir;
+        }
+      }
+      return null;
+    }
+
+    function injectBundledThaiFonts(htmlContent) {
+      const raw = String(htmlContent || '');
+      const fontsDir = resolveBundledFontsDir();
+      if (!fontsDir) return raw;
+      const regularUrl = pathToFileURL(path.join(fontsDir, 'NotoSansThai-Regular.ttf')).href;
+      const boldPath = path.join(fontsDir, 'NotoSansThai-Bold.ttf');
+      const boldUrl = fs.existsSync(boldPath) ? pathToFileURL(boldPath).href : regularUrl;
+      const fontStyleTag = `<style data-minitax-bundled-fonts="1">
+@font-face {
+  font-family: 'Noto Sans Thai';
+  src: url('${regularUrl}') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Noto Sans Thai';
+  src: url('${boldUrl}') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+}
+html, body {
+  font-family: 'Noto Sans Thai', 'Sarabun', 'Leelawadee UI', 'Tahoma', sans-serif !important;
+}
+</style>`;
+      if (/<\/head>/i.test(raw)) {
+        return raw.replace(/<\/head>/i, `${fontStyleTag}\n</head>`);
+      }
+      return `${fontStyleTag}\n${raw}`;
+    }
+
+    async function waitForWindowAssetsReady(win) {
+      try {
+        await win.webContents.executeJavaScript(
+          `(async () => {
+            if (document.fonts && document.fonts.ready) {
+              await document.fonts.ready;
+            }
+            const imgs = Array.from(document.images || []);
+            await Promise.all(imgs.map((img) => {
+              if (img.complete) return Promise.resolve();
+              return new Promise((resolve) => {
+                const done = () => resolve();
+                img.addEventListener('load', done, { once: true });
+                img.addEventListener('error', done, { once: true });
+                setTimeout(done, 4000);
+              });
+            }));
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            return true;
+          })()`,
+          true
+        );
+      } catch {
+        // Proceed after short settle if page script execution isn't available
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    }
+
+    function resolveSafePortablePath(relativePath) {
+      const rel = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!rel || rel.includes('..') || path.isAbsolute(rel)) {
+        return null;
+      }
+      const rootResolved = path.resolve(dirs.root);
+      const targetPath = path.resolve(rootResolved, rel);
+      if (!targetPath.startsWith(rootResolved + path.sep)) {
+        return null;
+      }
+      return targetPath;
+    }
+
+    async function renderHtmlToPdfBuffer(htmlContent, opts = {}) {
+      const enrichedHtml = injectBundledThaiFonts(htmlContent);
+      const tmpHtmlPath = path.join(
+        os.tmpdir(),
+        `minitax_pdf_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.html`
+      );
+      fs.writeFileSync(tmpHtmlPath, enrichedHtml, 'utf8');
+      const pdfWin = new BrowserWindow({
+        show: false,
+        webPreferences: {
+          offscreen: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true
+        }
+      });
+      try {
+        await pdfWin.loadFile(tmpHtmlPath);
+        await waitForWindowAssetsReady(pdfWin);
+        const baseOpts = opts.printLayout
+          ? resolvePrintPdfOptions(opts.printLayout)
+          : {
+              landscape: Boolean(opts.landscape),
+              pageSize: opts.pageSize || 'A4'
+            };
+        const pdfBuffer = await pdfWin.webContents.printToPDF({
+          ...baseOpts,
+          preferCSSPageSize: true,
+          margins: opts.margins || { top: 0, bottom: 0, left: 0, right: 0 },
+          printBackground: true
+        });
+        if (!pdfBuffer || pdfBuffer.length < 16 || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+          throw new Error('ระบบสร้างไฟล์ PDF ไม่สมบูรณ์ (ไม่พบโครงสร้าง PDF ที่ถูกต้อง)');
+        }
+        return pdfBuffer;
+      } finally {
+        if (!pdfWin.isDestroyed()) pdfWin.destroy();
+        try {
+          if (fs.existsSync(tmpHtmlPath)) fs.unlinkSync(tmpHtmlPath);
+        } catch {
+          // ignore temp cleanup failure
+        }
+      }
+    }
+
     ipcMain.handle('minitax:print-document', async (_event, payload) => {
+      let tmpHtmlPath = null;
+      let printWin = null;
       try {
         if (!payload || !payload.htmlContent) {
           return { ok: false, error: 'ไม่มีเนื้อหาเอกสารสำหรับสั่งพิมพ์' };
         }
-        const printWin = new BrowserWindow({
+        const enrichedHtml = injectBundledThaiFonts(payload.htmlContent);
+        tmpHtmlPath = path.join(
+          os.tmpdir(),
+          `minitax_print_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.html`
+        );
+        fs.writeFileSync(tmpHtmlPath, enrichedHtml, 'utf8');
+        printWin = new BrowserWindow({
           show: false,
-          webPreferences: { offscreen: false }
+          webPreferences: {
+            offscreen: false,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true
+          }
         });
-        await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(payload.htmlContent)}`);
+        await printWin.loadFile(tmpHtmlPath);
+        await waitForWindowAssetsReady(printWin);
         const pdfOpts = resolvePrintPdfOptions(payload.printLayout);
         const outcome = await new Promise((resolve) => {
           printWin.webContents.print(
@@ -3590,24 +3735,35 @@ if (app && !isUpdaterMode) {
             }
           );
         });
-        if (!printWin.isDestroyed()) {
-          printWin.close();
-        }
         return outcome;
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      } finally {
+        if (printWin && !printWin.isDestroyed()) printWin.close();
+        try {
+          if (tmpHtmlPath && fs.existsSync(tmpHtmlPath)) fs.unlinkSync(tmpHtmlPath);
+        } catch {
+          // ignore temp cleanup error
+        }
       }
     });
 
     ipcMain.handle('minitax:save-document-pdf', async (_event, payload) => {
       try {
-        const rel = String(payload.relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-        if (!rel || rel.includes('..') || path.isAbsolute(rel)) {
-          return { ok: false, error: 'เส้นทางไฟล์ PDF ไม่ปลอดภัย' };
+        const targetPath = resolveSafePortablePath(payload?.relativePath);
+        if (!targetPath) {
+          return { ok: false, error: 'เส้นทางไฟล์ PDF ไม่ปลอดภัยหรืออยู่นอกโฟลเดอร์โปรแกรม' };
         }
-        const targetPath = path.resolve(dirs.root, rel);
-        if (!targetPath.startsWith(path.resolve(dirs.root) + path.sep)) {
-          return { ok: false, error: 'เส้นทางไฟล์ PDF อยู่นอกโฟลเดอร์โปรแกรม' };
+
+        const allowOverwrite = payload && payload.overwrite === true;
+        if (!allowOverwrite && fs.existsSync(targetPath)) {
+          const existingBytes = payload.returnPdfBytes ? fs.readFileSync(targetPath) : undefined;
+          return {
+            ok: true,
+            savedPath: targetPath,
+            preservedExisting: true,
+            pdfBytesBase64: existingBytes ? existingBytes.toString('base64') : undefined
+          };
         }
 
         const targetFolder = path.dirname(targetPath);
@@ -3617,28 +3773,162 @@ if (app && !isUpdaterMode) {
 
         let returnedBase64;
         if (payload.htmlContent) {
-          const pdfWin = new BrowserWindow({
-            show: false,
-            webPreferences: { offscreen: true }
-          });
-          await pdfWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(payload.htmlContent)}`);
-          const pdfOpts = resolvePrintPdfOptions(payload.printLayout);
-          const pdfBuffer = await pdfWin.webContents.printToPDF({
-            ...pdfOpts,
-            preferCSSPageSize: true,
-            margins: { top: 0, bottom: 0, left: 0, right: 0 },
-            printBackground: true
+          const pdfBuffer = await renderHtmlToPdfBuffer(payload.htmlContent, {
+            printLayout: payload.printLayout
           });
           fs.writeFileSync(targetPath, pdfBuffer);
           if (payload.returnPdfBytes) {
             returnedBase64 = pdfBuffer.toString('base64');
           }
-          pdfWin.destroy();
         } else if (payload.pdfBytesBase64) {
-          fs.writeFileSync(targetPath, Buffer.from(payload.pdfBytesBase64, 'base64'));
+          const buf = Buffer.from(payload.pdfBytesBase64, 'base64');
+          fs.writeFileSync(targetPath, buf);
+          if (payload.returnPdfBytes) {
+            returnedBase64 = buf.toString('base64');
+          }
+        } else {
+          return { ok: false, error: 'ไม่มีข้อมูลเอกสารสำหรับบันทึกไฟล์ PDF' };
         }
 
-        return { ok: true, savedPath: targetPath, pdfBytesBase64: returnedBase64 };
+        return { ok: true, savedPath: targetPath, preservedExisting: false, pdfBytesBase64: returnedBase64 };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    ipcMain.handle('minitax:render-html-to-pdf', async (_event, payload) => {
+      try {
+        if (!payload || !payload.htmlContent) {
+          return { ok: false, error: 'ไม่มีเนื้อหาเอกสารหรือรายงานสำหรับสร้างไฟล์ PDF' };
+        }
+        const pdfBuffer = await renderHtmlToPdfBuffer(payload.htmlContent, {
+          printLayout: payload.printLayout,
+          landscape: payload.landscape,
+          pageSize: payload.pageSize
+        });
+
+        let savedPath;
+        if (payload.saveAsDialog) {
+          const defaultDir = path.join(dirs.root, 'Reports');
+          if (!fs.existsSync(defaultDir)) fs.mkdirSync(defaultDir, { recursive: true });
+          const defaultName = path.basename(String(payload.defaultFileName || 'MiniTax_Report.pdf'));
+          const saveRes = await dialog.showSaveDialog({
+            title: 'บันทึกไฟล์ PDF',
+            defaultPath: path.join(defaultDir, defaultName),
+            filters: [{ name: 'PDF Document', extensions: ['pdf'] }]
+          });
+          if (saveRes.canceled || !saveRes.filePath) {
+            return { ok: false, canceled: true };
+          }
+          savedPath = saveRes.filePath;
+          fs.writeFileSync(savedPath, pdfBuffer);
+        } else if (payload.relativePath) {
+          const safePath = resolveSafePortablePath(payload.relativePath);
+          if (!safePath) {
+            return { ok: false, error: 'เส้นทางไฟล์ปลายทางไม่ปลอดภัย' };
+          }
+          const parentDir = path.dirname(safePath);
+          if (!fs.existsSync(parentDir)) fs.mkdirSync(parentDir, { recursive: true });
+          fs.writeFileSync(safePath, pdfBuffer);
+          savedPath = safePath;
+        }
+
+        return {
+          ok: true,
+          savedPath,
+          pdfBytesBase64: payload.returnPdfBytes !== false ? pdfBuffer.toString('base64') : undefined
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    ipcMain.handle('minitax:save-binary-file', async (_event, payload) => {
+      try {
+        if (!payload || !payload.bytesBase64 || !payload.defaultFileName) {
+          return { ok: false, error: 'ไม่มีข้อมูลไฟล์สำหรับบันทึก' };
+        }
+        const buf = Buffer.from(payload.bytesBase64, 'base64');
+        let targetPath;
+        if (payload.saveAsDialog) {
+          const defaultDir = path.join(dirs.root, 'Reports');
+          if (!fs.existsSync(defaultDir)) fs.mkdirSync(defaultDir, { recursive: true });
+          const saveRes = await dialog.showSaveDialog({
+            title: 'เลือกตำแหน่งบันทึกไฟล์',
+            defaultPath: path.join(defaultDir, path.basename(String(payload.defaultFileName))),
+            filters: Array.isArray(payload.filters) && payload.filters.length > 0
+              ? payload.filters
+              : undefined
+          });
+          if (saveRes.canceled || !saveRes.filePath) {
+            return { ok: false, canceled: true };
+          }
+          targetPath = saveRes.filePath;
+        } else {
+          const rel = payload.relativePath || path.join('Reports', path.basename(String(payload.defaultFileName)));
+          targetPath = resolveSafePortablePath(rel);
+          if (!targetPath) {
+            return { ok: false, error: 'เส้นทางไฟล์ไม่ปลอดภัย' };
+          }
+        }
+        const parentDir = path.dirname(targetPath);
+        if (!fs.existsSync(parentDir)) fs.mkdirSync(parentDir, { recursive: true });
+        fs.writeFileSync(targetPath, buf);
+        return { ok: true, savedPath: targetPath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    ipcMain.handle('minitax:read-attachment-file', (_event, { relativePath }) => {
+      try {
+        const safePath = resolveSafePortablePath(relativePath);
+        if (!safePath) {
+          return { ok: false, exists: false, error: 'เส้นทางไฟล์แนบไม่ปลอดภัย' };
+        }
+        if (!fs.existsSync(safePath)) {
+          return { ok: true, exists: false, fileName: path.basename(safePath) };
+        }
+        const bytes = fs.readFileSync(safePath);
+        return {
+          ok: true,
+          exists: true,
+          fileName: path.basename(safePath),
+          sizeBytes: bytes.length,
+          bytesBase64: bytes.toString('base64')
+        };
+      } catch (err) {
+        return { ok: false, exists: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    ipcMain.handle('minitax:check-file-exists', (_event, { relativePath }) => {
+      const safePath = resolveSafePortablePath(relativePath);
+      if (!safePath) return { ok: false, exists: false };
+      if (!fs.existsSync(safePath)) return { ok: true, exists: false, fullPath: safePath };
+      const stat = fs.statSync(safePath);
+      return { ok: true, exists: true, fullPath: safePath, sizeBytes: stat.size };
+    });
+
+    ipcMain.handle('minitax:open-path', async (_event, { targetPath }) => {
+      try {
+        if (!targetPath || !fs.existsSync(String(targetPath))) {
+          return { ok: false, error: 'ไม่พบไฟล์ปลายทาง' };
+        }
+        const errMsg = await shell.openPath(String(targetPath));
+        return errMsg ? { ok: false, error: errMsg } : { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    ipcMain.handle('minitax:show-item-in-folder', (_event, { targetPath }) => {
+      try {
+        if (!targetPath || !fs.existsSync(String(targetPath))) {
+          return { ok: false, error: 'ไม่พบไฟล์หรือโฟลเดอร์ปลายทาง' };
+        }
+        shell.showItemInFolder(String(targetPath));
+        return { ok: true };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }

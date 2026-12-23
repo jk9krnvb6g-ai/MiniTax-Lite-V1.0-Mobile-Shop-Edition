@@ -24,7 +24,7 @@ import {
   verifyUpdateZipArchive,
 } from './maintenance';
 import { buildSystemBackupZipBytes, parseAndVerifyBackupFile } from './exportEngine';
-import { generateDocumentPdfBytes } from './pdfEngine';
+import { generateDocumentPdfBytes, PdfEngineUnavailableError } from './pdfEngine';
 import { FinancialDocument, ShopSettings, UpdateManifest } from '../types/minitax';
 
 const BASE_SETTINGS: ShopSettings = {
@@ -202,21 +202,31 @@ test('1. Print layout defaults (A4 Portrait Original+Copy), 5 UI options, dimens
   assert.equal(existingDual.printLayout, 'A4_LANDSCAPE_ORIGINAL_AND_COPY');
 });
 
-test('2. Contract number included in PDF when present (with leading zeros) and hidden when empty', async () => {
+test('2. Contract number included in unified HTML when present (with leading zeros) and hidden when empty; no ASCII PDF fallback', async () => {
   const withContract = makeSampleDoc('00045678');
-  const pdfWith = new TextDecoder('ascii').decode(
-    await generateDocumentPdfBytes(withContract, BASE_SETTINGS, 'ORIGINAL', 'A4_LANDSCAPE_LEFT')
-  );
-  assert.ok(pdfWith.includes('Contract No: 00045678'));
-  // Landscape MediaBox 841.89 x 595.28
-  assert.ok(pdfWith.includes('/MediaBox [0 0 841.89 595.28]'));
+  const htmlWith = buildPrintableDocumentHtml({
+    document: withContract,
+    settings: BASE_SETTINGS,
+    layout: 'A4_LANDSCAPE_LEFT',
+    copyMode: 'ORIGINAL',
+  });
+  assert.ok(htmlWith.includes('00045678'));
+  assert.ok(htmlWith.includes('297mm 210mm'));
 
   const withoutContract = makeSampleDoc(null);
-  const pdfWithout = new TextDecoder('ascii').decode(
-    await generateDocumentPdfBytes(withoutContract, BASE_SETTINGS, 'ORIGINAL', 'A4_PORTRAIT')
+  const htmlWithout = buildPrintableDocumentHtml({
+    document: withoutContract,
+    settings: BASE_SETTINGS,
+    layout: 'A4_PORTRAIT',
+    copyMode: 'ORIGINAL',
+  });
+  assert.equal(htmlWithout.includes('เลขที่สัญญา'), false);
+  assert.ok(htmlWithout.includes('210mm 297mm'));
+
+  await assert.rejects(
+    () => generateDocumentPdfBytes(withContract, BASE_SETTINGS, 'ORIGINAL', 'A4_LANDSCAPE_LEFT'),
+    (err: unknown) => err instanceof PdfEngineUnavailableError
   );
-  assert.equal(pdfWithout.includes('Contract No:'), false);
-  assert.ok(pdfWithout.includes('/MediaBox [0 0 595.28 841.89]'));
 });
 
 test('3. Real Ed25519 + SHA-256 update archive verification & tamper/unsigned/traversal rejection', async () => {
@@ -372,7 +382,7 @@ test('5. Backup ZIP real SHA-256 verification & tamper detection', async () => {
   });
   assert.equal(verified.ok, true);
   assert.equal(verified.docCount, 1);
-  assert.ok(verified.verifiedFileCount >= 3);
+  assert.ok(verified.verifiedFileCount >= 2);
 
   // Tamper config.json inside the backup ZIP
   const corruptedZip = await JSZip.loadAsync(zipBytes);
@@ -516,16 +526,18 @@ test('7. Compact Pagination (1, 3, 5, 10 items + long address) & Unified Print H
   assert.ok(htmlNoContract.includes('@page { size: 210mm 148mm; margin: 0; }'));
   assert.equal(htmlNoContract.includes('เลขที่สัญญา:'), false);
 
-  // Multi-page PDF generator produces valid multi-page PDF with exact MediaBox points
-  const pdf10Bytes = await generateDocumentPdfBytes(
-    doc10,
-    BASE_SETTINGS,
-    'ORIGINAL',
-    'A4_PORTRAIT_ORIGINAL_AND_COPY'
+  // Multi-page HTML renders all slices and rejects non-Electron ASCII fallback
+  const multiHtml = buildPrintableDocumentHtml({
+    document: doc10,
+    settings: BASE_SETTINGS,
+    layout: 'A4_PORTRAIT_ORIGINAL_AND_COPY',
+    copyMode: 'ORIGINAL',
+  });
+  assert.ok(multiHtml.includes('210mm 297mm'));
+  assert.ok(slices10.length >= 2);
+  await assert.rejects(
+    () => generateDocumentPdfBytes(doc10, BASE_SETTINGS, 'ORIGINAL', 'A4_PORTRAIT_ORIGINAL_AND_COPY'),
+    (err: unknown) => err instanceof PdfEngineUnavailableError
   );
-  const pdf10Text = new TextDecoder('ascii').decode(pdf10Bytes);
-  assert.ok(pdf10Text.startsWith('%PDF-1.4'));
-  assert.ok(pdf10Text.includes(`/Count ${slices10.length}`));
-  assert.ok(pdf10Text.includes('/MediaBox [0 0 595.28 841.89]'));
 });
 

@@ -54,6 +54,15 @@ contextBridge.exposeInMainWorld('minitaxElectronAPI', {
   clearAllData: () => ipcRenderer.invoke('minitax:clear-all-data'),
   printDocument: (payload) => ipcRenderer.invoke('minitax:print-document', payload),
   saveDocumentPdf: (payload) => ipcRenderer.invoke('minitax:save-document-pdf', payload),
+  renderHtmlToPdf: (payload) => ipcRenderer.invoke('minitax:render-html-to-pdf', payload),
+  saveBinaryFile: (payload) => ipcRenderer.invoke('minitax:save-binary-file', payload),
+  readAttachmentFile: (relativePath) =>
+    ipcRenderer.invoke('minitax:read-attachment-file', { relativePath }),
+  checkFileExists: (relativePath) =>
+    ipcRenderer.invoke('minitax:check-file-exists', { relativePath }),
+  openPath: (targetPath) => ipcRenderer.invoke('minitax:open-path', { targetPath }),
+  showItemInFolder: (targetPath) =>
+    ipcRenderer.invoke('minitax:show-item-in-folder', { targetPath }),
   runBackupNow: () => ipcRenderer.invoke('minitax:run-backup-now'),
   verifyUpdatePackage: (filePath, signatureBase64) =>
     ipcRenderer.invoke('minitax:verify-update-package', { filePath, signatureBase64 }),

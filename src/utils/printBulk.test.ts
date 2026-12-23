@@ -12,7 +12,12 @@ import {
   PRINT_LAYOUT_SPECS,
 } from './printLayout';
 import { buildBulkPrintableDocumentHtml } from './printDocumentHtml';
-import { generateBulkDocumentPdfBytes, generateDocumentPdfBytes } from './pdfEngine';
+import {
+  encodeUint8ArrayToBase64,
+  generateBulkDocumentPdfBytes,
+  generateDocumentPdfBytes,
+  PdfEngineUnavailableError,
+} from './pdfEngine';
 import { generateBulkDocumentsPdfZipBlob } from './exportEngine';
 import { MINITAX_APP_VERSION } from './maintenance';
 
@@ -184,14 +189,11 @@ test('2. Dedicated Half-Page HTML & PDF templates use 16pt/14pt/11pt/10pt typogr
   assert.ok(html.includes('สำเนา / COPY'));
   assert.equal(html.includes('<nav'), false);
 
-  const pdfText = new TextDecoder('ascii').decode(
-    await generateDocumentPdfBytes(doc, SETTINGS, 'ORIGINAL', 'A4_PORTRAIT_ORIGINAL_AND_COPY')
+  // Must NOT silently fall back to ASCII/Courier PDF outside Electron
+  await assert.rejects(
+    () => generateDocumentPdfBytes(doc, SETTINGS, 'ORIGINAL', 'A4_PORTRAIT_ORIGINAL_AND_COPY'),
+    (err: unknown) => err instanceof PdfEngineUnavailableError
   );
-  assert.ok(pdfText.includes('/F2 16 Tf'));
-  assert.ok(pdfText.includes('/F2 14 Tf'));
-  assert.ok(pdfText.includes('/F1 11 Tf'));
-  assert.ok(pdfText.includes('/F1 10 Tf'));
-  assert.ok(pdfText.includes('TR-2569-000001'));
 });
 
 test('3. Two-documents-per-sheet planning for 1, 2, 3, 10, and 100 documents (even & odd)', () => {
@@ -260,41 +262,56 @@ test('5. Combined Bulk PDF & ZIP Archive generation for 1, 3, 10, and 100 docs +
   const docs100 = Array.from({ length: 100 }, (_, i) => makeDoc(i + 1, 1));
   const snapshotBefore = JSON.stringify(docs100.map((d) => ({ id: d.id, no: d.documentNumber, grand: d.grandTotalSatang })));
 
-  // 100 docs combined PDF under 2-per-sheet -> exact 50 PDF pages
-  const combined = await generateBulkDocumentPdfBytes(
-    docs100,
-    SETTINGS,
-    'ORIGINAL',
-    'A4_PORTRAIT_TWO_DOCS_PER_SHEET'
-  );
-  assert.equal(combined.sheetCount, 50);
-  const pdfText = new TextDecoder('ascii').decode(combined.bytes);
-  assert.ok(pdfText.startsWith('%PDF-1.4'));
-  assert.ok(pdfText.includes('/Count 50'));
-  assert.ok(pdfText.includes('/Producer (MiniTax Lite V2.0)'));
-  assert.ok(pdfText.includes('TR-2569-000001'));
-  assert.ok(pdfText.includes('TR-2569-000100'));
+  // Mock Electron printToPDF bridge capturing real Thai UTF-8 HTML passed to the unified renderer
+  const capturedHtmls: string[] = [];
+  const stubPdf = new TextEncoder().encode('%PDF-1.4\n%Unified-Thai-Electron-PDF\n%%EOF\n');
+  const prevWin = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    minitaxElectronAPI: {
+      renderHtmlToPdf: async (payload: { htmlContent: string }) => {
+        capturedHtmls.push(payload.htmlContent);
+        return { ok: true, pdfBytesBase64: encodeUint8ArrayToBase64(stubPdf) };
+      },
+    },
+  };
+  try {
+    // 100 docs combined PDF under 2-per-sheet -> exact 50 sheets passed to Electron
+    const combined = await generateBulkDocumentPdfBytes(
+      docs100,
+      SETTINGS,
+      'ORIGINAL',
+      'A4_PORTRAIT_TWO_DOCS_PER_SHEET'
+    );
+    assert.equal(combined.sheetCount, 50);
+    assert.ok(new TextDecoder('ascii').decode(combined.bytes).startsWith('%PDF-1.4'));
+    assert.ok(capturedHtmls[0].includes('TR-2569-000001'));
+    assert.ok(capturedHtmls[0].includes('TR-2569-000100'));
+    assert.ok(capturedHtmls[0].includes('Noto Sans Thai'));
 
-  // 3 docs ZIP export -> contains 3 PDFs + manifest.txt
-  const docs3 = docs100.slice(0, 3);
-  const zipRes = await generateBulkDocumentsPdfZipBlob({
-    documents: docs3,
-    settings: SETTINGS,
-    copyMode: 'ORIGINAL',
-    layout: 'A4_PORTRAIT_ORIGINAL_AND_COPY',
-  });
-  assert.equal(zipRes.fileCount, 3);
-  const loadedZip = await JSZip.loadAsync(await zipRes.blob.arrayBuffer());
-  assert.ok(loadedZip.file('001_TR-2569-000001.pdf'));
-  assert.ok(loadedZip.file('002_TR-2569-000002.pdf'));
-  assert.ok(loadedZip.file('003_TR-2569-000003.pdf'));
-  assert.ok(loadedZip.file('manifest.txt'));
+    // 3 docs ZIP export -> contains 3 PDFs + manifest.txt
+    const docs3 = docs100.slice(0, 3);
+    const zipRes = await generateBulkDocumentsPdfZipBlob({
+      documents: docs3,
+      settings: SETTINGS,
+      copyMode: 'ORIGINAL',
+      layout: 'A4_PORTRAIT_ORIGINAL_AND_COPY',
+    });
+    assert.equal(zipRes.fileCount, 3);
+    const loadedZip = await JSZip.loadAsync(await zipRes.blob.arrayBuffer());
+    assert.ok(loadedZip.file('001_TR-2569-000001.pdf'));
+    assert.ok(loadedZip.file('002_TR-2569-000002.pdf'));
+    assert.ok(loadedZip.file('003_TR-2569-000003.pdf'));
+    assert.ok(loadedZip.file('manifest.txt'));
 
-  // Legacy archived PDF format still works safely
-  const legacyPdf = new TextDecoder('ascii').decode(
-    await generateDocumentPdfBytes(docs3[0], SETTINGS, 'ORIGINAL', 'A4_LANDSCAPE_LEFT')
-  );
-  assert.ok(legacyPdf.startsWith('%PDF-1.4'));
+    // Legacy layout still renders safely through unified engine
+    const legacyPdf = new TextDecoder('ascii').decode(
+      await generateDocumentPdfBytes(docs3[0], SETTINGS, 'ORIGINAL', 'A4_LANDSCAPE_LEFT')
+    );
+    assert.ok(legacyPdf.startsWith('%PDF-1.4'));
+  } finally {
+    if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWin;
+  }
 
   // Verify zero mutation of source documents
   const snapshotAfter = JSON.stringify(docs100.map((d) => ({ id: d.id, no: d.documentNumber, grand: d.grandTotalSatang })));

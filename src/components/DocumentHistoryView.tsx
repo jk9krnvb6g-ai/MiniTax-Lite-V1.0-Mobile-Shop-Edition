@@ -47,6 +47,8 @@ import {
   DOCUMENT_TYPE_LABELS_TH,
   downloadBulkCombinedPdfFile,
   downloadDocumentPdfFile,
+  getPdfExportLimitationNoticeTh,
+  isDesktopPdfEngineAvailable,
 } from '../utils/pdfEngine';
 import { exportBulkDocumentsPdfZip } from '../utils/exportEngine';
 import { BulkPrintConfirmationDialog } from './ConfirmationDialog';
@@ -330,13 +332,21 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
 
   const handleSinglePdfDownload = async (doc: FinancialDocument) => {
     try {
-      await downloadDocumentPdfFile(doc, settings, 'ORIGINAL');
+      const savedTarget = await downloadDocumentPdfFile(doc, settings, 'ORIGINAL', undefined, {
+        saveAsDialog: isDesktopPdfEngineAvailable(),
+      });
+      if (!savedTarget) return;
       await onRecordAuditEvent?.({
         documentId: doc.id,
         documentNumber: doc.documentNumber,
         action: 'EXPORT_PDF',
         details: `ส่งออก PDF เอกสาร ${doc.documentNumber}`,
         newValues: { copyMode: 'ORIGINAL', layout: normalizeSelectablePrintLayout(settings.printLayout) },
+      });
+      onNotifyToast?.({
+        variant: 'success',
+        title: `ส่งออก PDF ${doc.documentNumber} สำเร็จ`,
+        description: savedTarget,
       });
     } catch (err) {
       onNotifyToast?.({
@@ -603,6 +613,13 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
           </button>
         }
       />
+
+      {!isDesktopPdfEngineAvailable() && getPdfExportLimitationNoticeTh() && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>{getPdfExportLimitationNoticeTh()}</span>
+        </div>
+      )}
 
       {/* Main Search Box + 6 Color-Coded Status Filter Tabs */}
       <div className="mt-card p-4 space-y-3">

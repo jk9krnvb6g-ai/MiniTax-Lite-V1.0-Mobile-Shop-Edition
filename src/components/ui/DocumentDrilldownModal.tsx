@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, Eye, FileText, Users } from 'lucide-react';
 import { Customer, FinancialDocument, ShopSettings } from '../../types/minitax';
 import { formatBuddhistDate, formatSatang } from '../../utils/finance';
-import { DOCUMENT_TYPE_LABELS_TH, downloadBulkCombinedPdfFile } from '../../utils/pdfEngine';
+import { DOCUMENT_TYPE_LABELS_TH } from '../../utils/pdfEngine';
+import { downloadSalesSummaryReportPdf } from '../../utils/reportEngine';
 import { exportDocumentsToExcel } from '../../utils/exportEngine';
 import {
   DocumentSortField,
@@ -46,6 +47,7 @@ export const DocumentDrilldownModal: React.FC<DocumentDrilldownModalProps> = ({
   const [pageSize, setPageSize] = useState(10);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const filteredDocs = useMemo(() => {
     if (!searchText.trim()) return documents;
@@ -86,12 +88,16 @@ export const DocumentDrilldownModal: React.FC<DocumentDrilldownModalProps> = ({
   const handleExportExcel = async () => {
     if (sortedDocs.length === 0) return;
     setExportingExcel(true);
+    setExportError(null);
     try {
       await exportDocumentsToExcel(
         settings,
         sortedDocs,
-        `${exportFilePrefix}_${new Date().toISOString().slice(0, 10)}.xlsx`
+        `${exportFilePrefix}_${new Date().toISOString().slice(0, 10)}.xlsx`,
+        subtitle || title
       );
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'ไม่สามารถส่งออกไฟล์ Excel ได้');
     } finally {
       setExportingExcel(false);
     }
@@ -100,13 +106,17 @@ export const DocumentDrilldownModal: React.FC<DocumentDrilldownModalProps> = ({
   const handleExportPdf = async () => {
     if (sortedDocs.length === 0) return;
     setExportingPdf(true);
+    setExportError(null);
     try {
-      await downloadBulkCombinedPdfFile(
-        sortedDocs,
+      await downloadSalesSummaryReportPdf({
         settings,
-        'ORIGINAL',
-        settings.printLayout || 'A4_PORTRAIT_ORIGINAL_AND_COPY'
-      );
+        documents: sortedDocs,
+        periodLabel: subtitle || title,
+        reportTitle: title,
+        fileName: `${exportFilePrefix}_${new Date().toISOString().slice(0, 10)}.pdf`,
+      });
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'ไม่สามารถส่งออกรายงาน PDF ได้');
     } finally {
       setExportingPdf(false);
     }
@@ -174,12 +184,17 @@ export const DocumentDrilldownModal: React.FC<DocumentDrilldownModalProps> = ({
         </div>
       }
       footerLeft={
-        <span className="tabular-nums">
-          ยอดรวมชุดที่กรอง ({filteredDocs.length} ฉบับ):{' '}
-          <strong className="font-mono text-[#0F172A]">฿{formatSatang(summary.grossSalesSatang)}</strong>{' '}
-          · VAT:{' '}
-          <strong className="font-mono text-[#7C3AED]">฿{formatSatang(summary.outputVatSatang)}</strong>
-        </span>
+        <div className="space-y-1">
+          <span className="tabular-nums block">
+            ยอดรวมชุดที่กรอง ({filteredDocs.length} ฉบับ):{' '}
+            <strong className="font-mono text-[#0F172A]">฿{formatSatang(summary.grossSalesSatang)}</strong>{' '}
+            · VAT:{' '}
+            <strong className="font-mono text-[#7C3AED]">฿{formatSatang(summary.outputVatSatang)}</strong>
+          </span>
+          {exportError && (
+            <span className="block text-[11px] font-medium text-rose-700">{exportError}</span>
+          )}
+        </div>
       }
       footerRight={
         <>

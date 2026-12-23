@@ -20,7 +20,7 @@ import {
 } from './finance';
 import { DEFAULT_PRINT_LAYOUT, formatDeviceDetailLines, paginateDocumentForLayout, planSheetsForDocuments } from './printLayout';
 import { buildBulkPrintableDocumentHtml, buildPrintableDocumentHtml } from './printDocumentHtml';
-import { generateDocumentPdfBytes } from './pdfEngine';
+import { generateDocumentPdfBytes, PdfEngineUnavailableError } from './pdfEngine';
 import { MINITAX_APP_VERSION } from './maintenance';
 import { FinancialDocument, ShopSettings } from '../types/minitax';
 
@@ -637,25 +637,18 @@ test('HF05-7: Dynamic Header Layout & Mobile Product Detail Layout across HTML, 
 
   // Discrete mobile device lines in HTML
   assert.ok(
-    html.includes('Apple iPhone 16 Pro Max 256GB Desert Titanium (ประกันศูนย์ 1 ปี)')
+    html.includes('<strong>Apple</strong> iPhone 16 Pro Max 256GB Desert Titanium (ประกันศูนย์ 1 ปี)')
   );
   assert.ok(html.includes('IMEI: 359123456789001'));
   assert.ok(html.includes('IMEI2: 359123456789002'));
   assert.ok(html.includes('S/N: SN-APPLE-001'));
 
-  // Discrete mobile device lines in pure-JS PDF fallback
-  const pdfBytes = await generateDocumentPdfBytes(
-    doc,
-    settings,
-    'ORIGINAL',
-    'A4_PORTRAIT_ORIGINAL_AND_COPY'
+  // Non-Electron runtime must NOT fall back to Legacy ASCII/Courier PDF
+  await assert.rejects(
+    () =>
+      generateDocumentPdfBytes(doc, settings, 'ORIGINAL', 'A4_PORTRAIT_ORIGINAL_AND_COPY'),
+    (err: unknown) => err instanceof PdfEngineUnavailableError
   );
-  const pdfText = new TextDecoder('ascii').decode(pdfBytes);
-  assert.ok(pdfText.startsWith('%PDF-1.4'));
-  assert.ok(pdfText.includes('Apple iPhone 16 Pro Max 256GB Desert Titanium'));
-  assert.ok(pdfText.includes('IMEI: 359123456789001'));
-  assert.ok(pdfText.includes('IMEI2: 359123456789002'));
-  assert.ok(pdfText.includes('S/N: SN-APPLE-001'));
 
   // Half-page protection: doc with 5 mobile items with IMEI1/IMEI2/S/N + multi-line seller header
   const heavyDoc = makeRichMobileDocument({

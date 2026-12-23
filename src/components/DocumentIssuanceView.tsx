@@ -17,6 +17,8 @@ import {
   Edit3,
   X,
   AlertTriangle,
+  Settings2,
+  Check,
 } from 'lucide-react';
 import {
   BranchType,
@@ -289,6 +291,15 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
   const [editCustError, setEditCustError] = useState('');
   const [deletingMasterCustomer, setDeletingMasterCustomer] = useState<Customer | null>(null);
 
+  // Inline product suggestion manager modal (Section 3 — "จัดการรายการ")
+  const [showProductManagerModal, setShowProductManagerModal] = useState(false);
+  const [pmSearch, setPmSearch] = useState('');
+  const [pmNewName, setPmNewName] = useState('');
+  const [pmEditingId, setPmEditingId] = useState<string | null>(null);
+  const [pmEditingValue, setPmEditingValue] = useState('');
+  const [pmDeletingId, setPmDeletingId] = useState<string | null>(null);
+  const [pmFeedback, setPmFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
   // Reference document state (for CN, DN, Follow-up REC, or STAX replacement created from History)
   const [referenceDocId, setReferenceDocId] = useState<string>(
     isCopyAsNew || isEditDraft ? '' : initialRelationContext?.sourceDocument.id || ''
@@ -553,25 +564,55 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
     buyerPhone,
   ]);
 
-  // Previously entered product descriptions for 1-click reuse (Section 9)
+  // Active product name quick-reuse chips strictly from masterSuggestions (never resurrect deleted names from document history)
   const previousDescriptions = useMemo(() => {
-    const map = new Map<
-      string,
-      { description: string; category: ProductCategory; unitPriceSatang: number }
-    >();
-    existingDocuments.forEach((doc) => {
-      doc.items.forEach((it) => {
-        if (it.description && !map.has(it.description)) {
-          map.set(it.description, {
-            description: it.description,
-            category: it.category,
-            unitPriceSatang: it.unitPriceSatang,
-          });
+    const seen = new Set<string>();
+    const active: Array<{
+      id: string;
+      description: string;
+      category: ProductCategory;
+      unitPriceSatang: number;
+    }> = [];
+    const sorted = masterSuggestions
+      .filter((s) => s.category === 'PRODUCT_NAME' && s.value.trim().length > 0)
+      .slice()
+      .sort((a, b) => (b.usageCount || 0) - (a.usageCount || 0));
+
+    for (const s of sorted) {
+      const key = s.value.trim().toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      // Optionally look up last price for convenience, without ever resurrecting deleted names
+      let lastCategory: ProductCategory = 'โทรศัพท์มือถือ';
+      let lastPrice = 0;
+      for (let i = existingDocuments.length - 1; i >= 0; i--) {
+        const match = existingDocuments[i].items.find(
+          (it) => it.description.trim().toLowerCase() === key
+        );
+        if (match) {
+          lastCategory = match.category;
+          lastPrice = match.unitPriceSatang;
+          break;
         }
+      }
+      active.push({
+        id: s.id,
+        description: s.value,
+        category: lastCategory,
+        unitPriceSatang: lastPrice,
       });
-    });
-    return Array.from(map.values()).slice(0, 6);
-  }, [existingDocuments]);
+    }
+    return active;
+  }, [masterSuggestions, existingDocuments]);
+
+  const managedProductSuggestions = useMemo(() => {
+    const q = pmSearch.trim().toLowerCase();
+    return masterSuggestions
+      .filter((s) => s.category === 'PRODUCT_NAME')
+      .filter((s) => (!q ? true : s.value.toLowerCase().includes(q)))
+      .slice()
+      .sort((a, b) => (b.usageCount || 0) - (a.usageCount || 0) || a.value.localeCompare(b.value, 'th'));
+  }, [masterSuggestions, pmSearch]);
 
   const [discountInputNotice, setDiscountInputNotice] = useState<string | null>(null);
   const [phoneInputNotice, setPhoneInputNotice] = useState<string | null>(null);
@@ -1909,18 +1950,36 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
             3. รายการสินค้า / บริการ
           </h2>
 
-          <button
-            id="add-item-btn"
-            type="button"
-            onClick={handleAddItem}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            เพิ่มรายการ
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {(onSaveSuggestion || onRenameSuggestion || onDeleteSuggestion) && (
+              <button
+                id="manage-product-memory-btn"
+                type="button"
+                onClick={() => {
+                  setPmFeedback(null);
+                  setPmDeletingId(null);
+                  setPmEditingId(null);
+                  setShowProductManagerModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                จัดการรายการ
+              </button>
+            )}
+            <button
+              id="add-item-btn"
+              type="button"
+              onClick={handleAddItem}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              เพิ่มรายการ
+            </button>
+          </div>
         </div>
 
-        {/* Quick reuse of previously entered product descriptions */}
+        {/* Quick reuse of active master product descriptions */}
         {previousDescriptions.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="text-slate-500 mr-1">เลือกซ้ำรายการเดิม:</span>
@@ -2989,6 +3048,231 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
             void handleConfirmIssue();
           }}
         />
+      )}
+
+      {/* Product Memory Management Modal (reuses existing master_suggestions CRUD; no new main menu) */}
+      {showProductManagerModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="จัดการรายการสินค้าที่บันทึกไว้"
+        >
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-xl w-full border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-base text-slate-900 dark:text-slate-100">
+                  จัดการรายการสินค้าที่บันทึกไว้
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  เพิ่ม แก้ไข หรือลบชื่อสินค้าที่ใช้แนะนำอัตโนมัติ (ไม่กระทบใบกำกับภาษีที่ออกแล้ว)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProductManagerModal(false)}
+                aria-label="ปิดหน้าต่างจัดการรายการสินค้า"
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {pmFeedback && (
+                <div
+                  className={`text-xs font-medium px-3 py-2 rounded-lg border ${
+                    pmFeedback.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {pmFeedback.text}
+                </div>
+              )}
+
+              {onSaveSuggestion && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const cleaned = pmNewName.trim();
+                    if (!cleaned) return;
+                    const res = await onSaveSuggestion({ category: 'PRODUCT_NAME', value: cleaned });
+                    if (res.ok) {
+                      setPmNewName('');
+                      setPmFeedback({ type: 'ok', text: res.messageTh || 'เพิ่มรายการสำเร็จ' });
+                    } else {
+                      setPmFeedback({ type: 'err', text: res.messageTh || 'ไม่สามารถเพิ่มรายการได้' });
+                    }
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={pmNewName}
+                    onChange={(e) => setPmNewName(e.target.value)}
+                    placeholder="เพิ่มชื่อสินค้า / บริการใหม่..."
+                    className="flex-1 px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-xl text-sm bg-white dark:bg-slate-800"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!pmNewName.trim()}
+                    className="inline-flex items-center gap-1 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    เพิ่ม
+                  </button>
+                </form>
+              )}
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={pmSearch}
+                  onChange={(e) => setPmSearch(e.target.value)}
+                  placeholder="ค้นหาชื่อสินค้าที่บันทึกไว้..."
+                  className="w-full pl-9 pr-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-slate-50 dark:bg-slate-800"
+                />
+              </div>
+
+              <div className="border border-slate-200 dark:border-slate-700 rounded-xl max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {managedProductSuggestions.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500">
+                    ไม่พบรายการชื่อสินค้าที่บันทึกไว้
+                  </div>
+                ) : (
+                  managedProductSuggestions.map((s) => {
+                    const isEditing = pmEditingId === s.id;
+                    const isDeleting = pmDeletingId === s.id;
+                    return (
+                      <div key={s.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                        {isEditing ? (
+                          <div className="flex-1 flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              autoFocus
+                              value={pmEditingValue}
+                              onChange={(e) => setPmEditingValue(e.target.value)}
+                              className="flex-1 px-2.5 py-1 border border-blue-400 rounded-lg text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!onRenameSuggestion || !pmEditingValue.trim()) return;
+                                const res = await onRenameSuggestion(s.id, pmEditingValue.trim());
+                                if (res.ok) {
+                                  setPmEditingId(null);
+                                  setPmFeedback({ type: 'ok', text: res.messageTh || 'แก้ไขชื่อสินค้าแล้ว' });
+                                } else {
+                                  setPmFeedback({ type: 'err', text: res.messageTh || 'แก้ไขไม่สำเร็จ' });
+                                }
+                              }}
+                              className="p-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700"
+                              title="บันทึกการแก้ไข"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPmEditingId(null)}
+                              className="p-1.5 bg-slate-200 text-slate-700 rounded-lg hover:bg-slate-300"
+                              title="ยกเลิก"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex-1 min-w-0">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {s.value}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              ใช้งาน {s.usageCount || 0} ครั้ง
+                            </div>
+                          </div>
+                        )}
+
+                        {!isEditing && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isDeleting ? (
+                              <>
+                                <span className="text-[11px] font-semibold text-rose-700 mr-1">ยืนยันลบ?</span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (!onDeleteSuggestion) return;
+                                    const res = await onDeleteSuggestion(s.id);
+                                    if (res.ok) {
+                                      setPmDeletingId(null);
+                                      setPmFeedback({ type: 'ok', text: res.messageTh || 'ลบรายการสำเร็จ' });
+                                    } else {
+                                      setPmFeedback({ type: 'err', text: res.messageTh || 'ลบรายการไม่สำเร็จ' });
+                                    }
+                                  }}
+                                  className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold"
+                                >
+                                  ลบ
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPmDeletingId(null)}
+                                  className="px-2 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg"
+                                >
+                                  ยกเลิก
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                {onRenameSuggestion && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPmDeletingId(null);
+                                      setPmEditingId(s.id);
+                                      setPmEditingValue(s.value);
+                                    }}
+                                    className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg"
+                                    title="แก้ไขชื่อ"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {onDeleteSuggestion && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPmEditingId(null);
+                                      setPmDeletingId(s.id);
+                                    }}
+                                    className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                                    title="ลบออกจากรายการแนะนำ"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowProductManagerModal(false)}
+                  className="px-4 py-2 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50"
+                >
+                  ปิดหน้าต่าง
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

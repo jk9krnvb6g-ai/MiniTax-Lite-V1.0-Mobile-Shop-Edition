@@ -1,10 +1,6 @@
 import { DocumentType, FinancialDocument, PrintLayoutMode, ShopSettings } from '../types/minitax';
-import { formatBuddhistDate, formatSatang } from './finance';
 import {
   DEFAULT_PRINT_LAYOUT,
-  DocumentPageSlice,
-  formatDeviceDetailLines,
-  PlannedSheet,
   planSheetsForDocuments,
   PRINT_LAYOUT_SPECS,
 } from './printLayout';
@@ -46,242 +42,102 @@ export const DOCUMENT_TYPE_LABELS_TH: Record<
   },
 };
 
+export const PDF_DEV_BROWSER_LIMITATION_TH =
+  'โหมด DEV Browser Preview ไม่สามารถเรียกใช้ Electron PDF Engine เพื่อสร้างไฟล์ PDF ภาษาไทยได้โดยตรง กรุณาใช้ปุ่ม "พิมพ์ / บันทึกเป็น PDF ผ่านเบราว์เซอร์" หรือส่งออกผ่านโปรแกรม MiniTax Desktop';
+
+export class PdfEngineUnavailableError extends Error {
+  readonly code = 'PDF_ENGINE_UNAVAILABLE';
+  constructor(message = PDF_DEV_BROWSER_LIMITATION_TH) {
+    super(message);
+    this.name = 'PdfEngineUnavailableError';
+  }
+}
+
+export class PdfRenderError extends Error {
+  readonly code = 'PDF_RENDER_FAILED';
+  constructor(message: string) {
+    super(message);
+    this.name = 'PdfRenderError';
+  }
+}
+
+interface ElectronPdfBridge {
+  saveDocumentPdf?: (payload: {
+    docNo: string;
+    issueDate: string;
+    relativePath: string;
+    printLayout: PrintLayoutMode;
+    htmlContent: string;
+    returnPdfBytes?: boolean;
+    overwrite?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    savedPath?: string;
+    preservedExisting?: boolean;
+    pdfBytesBase64?: string;
+    error?: string;
+  }>;
+  renderHtmlToPdf?: (payload: {
+    htmlContent: string;
+    defaultFileName?: string;
+    relativePath?: string;
+    printLayout?: PrintLayoutMode;
+    landscape?: boolean;
+    pageSize?: 'A4' | 'A5';
+    saveAsDialog?: boolean;
+    returnPdfBytes?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    savedPath?: string;
+    canceled?: boolean;
+    pdfBytesBase64?: string;
+    error?: string;
+  }>;
+  saveBinaryFile?: (payload: {
+    defaultFileName: string;
+    relativePath?: string;
+    bytesBase64: string;
+    filters?: Array<{ name: string; extensions: string[] }>;
+    saveAsDialog?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    savedPath?: string;
+    canceled?: boolean;
+    error?: string;
+  }>;
+}
+
+function getElectronPdfBridge(): ElectronPdfBridge | null {
+  if (typeof window === 'undefined') return null;
+  const api = (window as unknown as { minitaxElectronAPI?: ElectronPdfBridge }).minitaxElectronAPI;
+  return api || null;
+}
+
+export function isDesktopPdfEngineAvailable(): boolean {
+  const bridge = getElectronPdfBridge();
+  return Boolean(bridge && (bridge.renderHtmlToPdf || bridge.saveDocumentPdf));
+}
+
+export function getPdfExportLimitationNoticeTh(): string | null {
+  return isDesktopPdfEngineAvailable() ? null : PDF_DEV_BROWSER_LIMITATION_TH;
+}
+
 /**
- * Resolve canonical relative archive path for a document PDF:
+ * Resolve canonical relative archive path for an original document PDF:
  * Documents/{BUDDHIST_YEAR}/{MONTH}/{DOCUMENT_NUMBER}.pdf
  */
 export function getCanonicalPdfRelativePath(
   doc: Pick<FinancialDocument, 'issueDate' | 'documentNumber'>
 ): string {
-  const cleanDate = doc.issueDate && doc.issueDate.length >= 7 ? doc.issueDate : '2026-11-26';
+  const cleanDate = doc.issueDate && doc.issueDate.length >= 7 ? doc.issueDate : '2026-12-01';
   const yearNum = Number(cleanDate.slice(0, 4)) || 2026;
   const buddhistYear = yearNum + 543;
-  const month = cleanDate.slice(5, 7) || '11';
+  const month = cleanDate.slice(5, 7) || '12';
   const safeDocNo = (doc.documentNumber || 'DRAFT').replace(/[^a-zA-Z0-9_-]/g, '_');
   return `Documents/${buddhistYear}/${month}/${safeDocNo}.pdf`;
 }
 
-/**
- * Encode a UTF-8 string as a PDF UTF-16BE hex string (<FEFF...>) so PDF readers render Thai & ASCII metadata cleanly.
- */
-function toPdfUtf16Hex(text: string): string {
-  let hex = 'FEFF';
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    hex += code.toString(16).toUpperCase().padStart(4, '0');
-  }
-  return `<${hex}>`;
-}
-
-/**
- * Escape ASCII text for PDF content streams.
- */
-function escapePdfAscii(str: string): string {
-  return str
-    .replace(/\\/g, '\\\\')
-    .replace(/\(/g, '\\(')
-    .replace(/\)/g, '\\)');
-}
-
-interface StyledPdfLine {
-  font: 'F1' | 'F2';
-  size: number;
-  text: string;
-  xOffset?: number;
-  y?: number;
-}
-
-function renderPanelPdfCommands(params: {
-  doc: FinancialDocument;
-  copyMode: 'ORIGINAL' | 'COPY';
-  slice: DocumentPageSlice;
-  originXPt: number;
-  topYPt: number;
-  panelWidthPt: number;
-  panelHeightPt: number;
-  padMm: { top: number; right: number; bottom: number; left: number };
-  compactWidth: boolean;
-}): string[] {
-  const { doc, copyMode, slice, originXPt, topYPt, panelWidthPt, panelHeightPt, padMm, compactWidth } =
-    params;
-  const mmToPt = (mm: number) => (mm * 72) / 25.4;
-  const leftX = originXPt + mmToPt(padMm.left);
-  const rightX = originXPt + panelWidthPt - mmToPt(padMm.right);
-  const usableW = rightX - leftX;
-  const bottomLimitY = topYPt - panelHeightPt + mmToPt(padMm.bottom);
-
-  const docMeta = DOCUMENT_TYPE_LABELS_TH[doc.documentType];
-  const copyLabel =
-    doc.status === 'DRAFT' ? 'DRAFT' : copyMode === 'ORIGINAL' ? 'ORIGINAL' : 'COPY';
-  const cmds: string[] = [];
-
-  const drawText = (x: number, y: number, font: 'F1' | 'F2', size: number, text: string) => {
-    const safe = escapePdfAscii(text.replace(/[^\x20-\x7E]/g, ' ')).trim() || '-';
-    cmds.push(`BT /${font} ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${safe}) Tj ET`);
-  };
-
-  const drawRule = (y: number, width = 0.8) => {
-    cmds.push(
-      `q ${width} w ${leftX.toFixed(2)} ${y.toFixed(2)} m ${rightX.toFixed(2)} ${y.toFixed(2)} l S Q`
-    );
-  };
-
-  let curY = topYPt - mmToPt(padMm.top) - 14;
-
-  // Header: 14pt Shop Name (left, wrapped cleanly) + 16pt Document Title (right/next row if narrow)
-  const shopAscii =
-    (doc.sellerSnapshot.legalName || doc.sellerSnapshot.shopName || 'MINITAX SHOP')
-      .replace(/[^\x20-\x7E]/g, '')
-      .trim() || 'MINITAX LITE SHOP';
-  const maxHeaderNameChars = compactWidth ? 26 : 30;
-  const shopTitleLines: string[] = [];
-  for (let i = 0; i < shopAscii.length; i += maxHeaderNameChars) {
-    shopTitleLines.push(shopAscii.slice(i, i + maxHeaderNameChars));
-  }
-  const titleX = compactWidth ? leftX : leftX + usableW * 0.52;
-  const titleY = compactWidth ? curY - shopTitleLines.length * 16 : curY;
-  shopTitleLines.forEach((line, i) => {
-    drawText(leftX, curY - i * 16, 'F2', 14, line);
-  });
-  drawText(titleX, titleY, 'F2', 16, `${docMeta.subtitle} (${copyLabel})`);
-  curY -= compactWidth ? shopTitleLines.length * 16 + 18 : Math.max(18, shopTitleLines.length * 16);
-
-  // Seller Info (11pt)
-  drawText(
-    leftX,
-    curY,
-    'F1',
-    11,
-    `Seller Tax ID: ${doc.sellerSnapshot.taxId || '-'} (${
-      doc.sellerSnapshot.branchType === 'HEAD_OFFICE'
-        ? 'Head Office 00000'
-        : `Branch ${doc.sellerSnapshot.branchCode}`
-    })${doc.sellerSnapshot.phone ? ` | Tel: ${doc.sellerSnapshot.phone}` : ''}`
-  );
-  curY -= 14;
-  drawRule(curY, 1.0);
-  curY -= 14;
-
-  // Document & Buyer Info (11pt)
-  drawText(
-    leftX,
-    curY,
-    'F2',
-    11,
-    `Doc No: ${doc.documentNumber}   Date: ${doc.issueDate}   [${doc.status}]${
-      slice.totalPages > 1 ? `   Page ${slice.pageIndex + 1}/${slice.totalPages}` : ''
-    }`
-  );
-  curY -= 14;
-  if (doc.contractNumber && doc.contractNumber.trim()) {
-    drawText(leftX, curY, 'F2', 11, `Contract No: ${doc.contractNumber.trim()}`);
-    curY -= 14;
-  }
-  drawText(
-    leftX,
-    curY,
-    'F1',
-    11,
-    `Buyer Tax ID: ${doc.buyerSnapshot.taxId || 'Walk-in'}   Payment: ${
-      doc.paymentMethod === 'เงินสด' ? 'Cash' : 'Transfer/Card'
-    }   Tx: ${doc.transactionId}`
-  );
-  curY -= 10;
-  drawRule(curY, 0.5);
-  curY -= 14;
-
-  // Table Header (11pt)
-  drawText(leftX, curY, 'F2', 11, '#   Description / Item                     Qty      Unit       Total (THB)');
-  curY -= 5;
-  drawRule(curY, 0.8);
-  curY -= 14;
-
-  // Items (11pt item, 10pt IMEI)
-  const footerReservePt = slice.showTotalsAndSignatures ? 112 : 24;
-  slice.items.forEach((it, idx) => {
-    if (curY - 14 < bottomLimitY + footerReservePt) return;
-    const rawDesc = it.description.replace(/[^\x20-\x7E]/g, '').trim() || `Item #${slice.startItemNumber + idx}`;
-    const trimmedDesc = rawDesc.slice(0, compactWidth ? 22 : 34).padEnd(compactWidth ? 22 : 34, ' ');
-    const lineStr = `${String(slice.startItemNumber + idx).padEnd(3, ' ')} ${trimmedDesc} x${String(
-      it.quantity
-    ).padEnd(4, ' ')} ${formatSatang(it.unitPriceSatang).padStart(9, ' ')}  ${formatSatang(
-      it.lineGrandTotalSatang
-    ).padStart(10, ' ')}`;
-    drawText(leftX, curY, 'F1', 11, lineStr);
-    curY -= 14;
-
-    if (it.devices && it.devices.length > 0) {
-      for (const dev of it.devices) {
-        const lines = formatDeviceDetailLines(dev);
-        for (const devLine of lines) {
-          const asciiLine = devLine.replace(/[^\x20-\x7E]/g, '').trim();
-          if (asciiLine && curY - 12 >= bottomLimitY + footerReservePt) {
-            drawText(leftX + 18, curY, 'F1', 10, asciiLine);
-            curY -= 12;
-          }
-        }
-      }
-    }
-  });
-
-  // Anchor bottom section cleanly near bottom edge of panel
-  if (slice.showContinuationNotice) {
-    drawRule(bottomLimitY + 20, 0.5);
-    drawText(
-      leftX,
-      bottomLimitY + 6,
-      'F1',
-      10,
-      `Continued on page ${slice.pageIndex + 2}/${slice.totalPages}...`
-    );
-  }
-
-  if (slice.showTotalsAndSignatures) {
-    const totalsTopY = Math.min(curY - 6, bottomLimitY + 98);
-    drawRule(totalsTopY, 1.0);
-    drawText(
-      leftX,
-      totalsTopY - 14,
-      'F1',
-      11,
-      `Before VAT: THB ${formatSatang(doc.totalBeforeVatSatang)}   |   VAT (${doc.vatRate}%): THB ${formatSatang(
-        doc.vatAmountSatang
-      )}`
-    );
-    drawText(
-      leftX,
-      totalsTopY - 32,
-      'F2',
-      14,
-      `Grand Total: THB ${formatSatang(doc.grandTotalSatang)}`
-    );
-    drawText(
-      leftX,
-      totalsTopY - 46,
-      'F1',
-      10,
-      `Archive: ${getCanonicalPdfRelativePath(doc)}${
-        doc.referenceDocumentNumber ? ` | Ref: ${doc.referenceDocumentNumber}` : ''
-      }`
-    );
-
-    // Signature lines anchored near bottom margin (10-11pt)
-    const sigLineY = bottomLimitY + 18;
-    const colW = usableW / 3;
-    for (let col = 0; col < 3; col++) {
-      const sx1 = leftX + col * colW + 8;
-      const sx2 = sx1 + colW - 18;
-      cmds.push(`q 0.5 w ${sx1.toFixed(2)} ${sigLineY.toFixed(2)} m ${sx2.toFixed(2)} ${sigLineY.toFixed(2)} l S Q`);
-    }
-    drawText(leftX + 16, bottomLimitY + 5, 'F1', 10.5, 'Receiver / Buyer');
-    drawText(leftX + colW + 24, bottomLimitY + 5, 'F1', 10.5, 'Collector');
-    drawText(leftX + colW * 2 + 12, bottomLimitY + 5, 'F1', 10.5, 'Authorized Sign');
-  }
-
-  return cmds;
-}
-
-function decodeBase64ToUint8Array(base64: string): Uint8Array {
+export function decodeBase64ToUint8Array(base64: string): Uint8Array {
   if (typeof atob === 'function') {
     const bin = atob(base64);
     const out = new Uint8Array(bin.length);
@@ -293,162 +149,137 @@ function decodeBase64ToUint8Array(base64: string): Uint8Array {
   return new Uint8Array(Buffer.from(base64, 'base64'));
 }
 
-function renderPlannedSheetStream(sheet: PlannedSheet): string {
-  const mmToPt = (mm: number) => (mm * 72) / 25.4;
-  const pageWidthPt = mmToPt(sheet.spec.sheetWidthMm);
-  const pageHeightPt = mmToPt(sheet.spec.sheetHeightMm);
-  const halfHeightPt = mmToPt(148.5);
-  const halfWidthPt = mmToPt(148.5);
-  const compactWidth = sheet.spec.panelWidthMm <= 160;
-
-  const streamCmds: string[] = [];
-
-  if (sheet.kind === 'VERTICAL_SPLIT') {
-    if (sheet.topOrLeftSlot) {
-      streamCmds.push(
-        ...renderPanelPdfCommands({
-          doc: sheet.topOrLeftSlot.doc,
-          copyMode: sheet.topOrLeftSlot.copyMode,
-          slice: sheet.topOrLeftSlot.slice,
-          originXPt: 0,
-          topYPt: pageHeightPt,
-          panelWidthPt: pageWidthPt,
-          panelHeightPt: halfHeightPt,
-          padMm: sheet.spec.printablePaddingMm,
-          compactWidth: false,
-        })
-      );
-    }
-    if (sheet.topOrLeftSlot && sheet.bottomOrRightSlot) {
-      streamCmds.push(
-        `q [3 3] 0 d 0.5 w 0 ${halfHeightPt.toFixed(2)} m ${pageWidthPt.toFixed(2)} ${halfHeightPt.toFixed(2)} l S Q`
-      );
-    }
-    if (sheet.bottomOrRightSlot) {
-      streamCmds.push(
-        ...renderPanelPdfCommands({
-          doc: sheet.bottomOrRightSlot.doc,
-          copyMode: sheet.bottomOrRightSlot.copyMode,
-          slice: sheet.bottomOrRightSlot.slice,
-          originXPt: 0,
-          topYPt: halfHeightPt,
-          panelWidthPt: pageWidthPt,
-          panelHeightPt: halfHeightPt,
-          padMm: sheet.spec.printablePaddingMm,
-          compactWidth: false,
-        })
-      );
-    }
-  } else if (sheet.kind === 'HORIZONTAL_SPLIT') {
-    if (sheet.topOrLeftSlot) {
-      streamCmds.push(
-        ...renderPanelPdfCommands({
-          doc: sheet.topOrLeftSlot.doc,
-          copyMode: sheet.topOrLeftSlot.copyMode,
-          slice: sheet.topOrLeftSlot.slice,
-          originXPt: 0,
-          topYPt: pageHeightPt,
-          panelWidthPt: halfWidthPt,
-          panelHeightPt: pageHeightPt,
-          padMm: sheet.spec.printablePaddingMm,
-          compactWidth: true,
-        })
-      );
-    }
-    if (sheet.bottomOrRightSlot) {
-      streamCmds.push(
-        ...renderPanelPdfCommands({
-          doc: sheet.bottomOrRightSlot.doc,
-          copyMode: sheet.bottomOrRightSlot.copyMode,
-          slice: sheet.bottomOrRightSlot.slice,
-          originXPt: halfWidthPt,
-          topYPt: pageHeightPt,
-          panelWidthPt: halfWidthPt,
-          panelHeightPt: pageHeightPt,
-          padMm: sheet.spec.printablePaddingMm,
-          compactWidth: true,
-        })
-      );
-    }
-  } else if (sheet.topOrLeftSlot) {
-    streamCmds.push(
-      ...renderPanelPdfCommands({
-        doc: sheet.topOrLeftSlot.doc,
-        copyMode: sheet.topOrLeftSlot.copyMode,
-        slice: sheet.topOrLeftSlot.slice,
-        originXPt: 0,
-        topYPt: pageHeightPt,
-        panelWidthPt: pageWidthPt,
-        panelHeightPt: pageHeightPt,
-        padMm: sheet.spec.printablePaddingMm,
-        compactWidth,
-      })
-    );
+export function encodeUint8ArrayToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
   }
-
-  return streamCmds.join('\n');
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
-function buildPdfDocumentFromPlannedSheets(params: {
-  sheets: PlannedSheet[];
-  title: string;
-  subject: string;
-}): Uint8Array {
-  const { sheets, title, subject } = params;
-  const spec = sheets[0]?.spec || PRINT_LAYOUT_SPECS[DEFAULT_PRINT_LAYOUT];
-  const mmToPt = (mm: number) => Number(((mm * 72) / 25.4).toFixed(2));
-  const pageWidthPt = mmToPt(spec.sheetWidthMm);
-  const pageHeightPt = mmToPt(spec.sheetHeightMm);
-
-  const pageStreamContents = sheets.map((sheet) => renderPlannedSheetStream(sheet));
-  const titleHex = toPdfUtf16Hex(title);
-  const subjectHex = toPdfUtf16Hex(subject);
-
-  const pageCount = pageStreamContents.length;
-  const pageKidsRefs: string[] = [];
-  const objects: string[] = ['', '', '', '', ''];
-  const infoObjNum = 5;
-
-  for (let i = 0; i < pageCount; i++) {
-    const pageObjNum = 6 + i * 2;
-    const contentObjNum = 7 + i * 2;
-    const stream = pageStreamContents[i];
-    pageKidsRefs.push(`${pageObjNum} 0 R`);
-    objects.push(
-      `${pageObjNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidthPt} ${pageHeightPt}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjNum} 0 R >>\nendobj\n`
-    );
-    objects.push(
-      `${contentObjNum} 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n`
-    );
+function assertValidPdfBytes(bytes: Uint8Array, contextLabel: string): void {
+  if (!bytes || bytes.byteLength < 16) {
+    throw new PdfRenderError(`ไม่สามารถสร้างไฟล์ PDF (${contextLabel}) ได้สมบูรณ์: ข้อมูลว่างเปล่า`);
   }
-
-  objects[0] = `1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n`;
-  objects[1] = `2 0 obj\n<< /Type /Pages /Kids [${pageKidsRefs.join(' ')}] /Count ${pageCount} >>\nendobj\n`;
-  objects[2] = `3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n`;
-  objects[3] = `4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>\nendobj\n`;
-  objects[4] = `${infoObjNum} 0 obj\n<< /Title ${titleHex} /Subject ${subjectHex} /Producer (MiniTax Lite V2.0) >>\nendobj\n`;
-
-  let pdf = '%PDF-1.4\n';
-  const offsets: number[] = [0];
-  for (const obj of objects) {
-    offsets.push(pdf.length);
-    pdf += obj;
+  const header = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
+  if (header !== '%PDF-') {
+    throw new PdfRenderError(`ไม่สามารถสร้างไฟล์ PDF (${contextLabel}) ได้สมบูรณ์: โครงสร้าง PDF ไม่ถูกต้อง`);
   }
+}
 
-  const xrefStart = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n`;
-  pdf += `0000000000 65535 f \n`;
-  for (let i = 1; i <= objects.length; i++) {
-    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info ${infoObjNum} 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
-
-  return new TextEncoder().encode(pdf);
+export function triggerBlobDownloadInBrowser(blob: Blob, fileName: string): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 /**
- * Generate real `%PDF-1.4` bytes for a single document using the unified sheet planner.
- * Supports all 5 active A4 Portrait modes + legacy archival layouts cleanly.
+ * Render arbitrary UTF-8 Thai HTML to genuine PDF bytes using Electron webContents.printToPDF.
+ * Strictly refuses to fall back to any ASCII/Courier generator.
+ */
+export async function renderHtmlToPdfBytes(params: {
+  htmlContent: string;
+  contextLabel: string;
+  printLayout?: PrintLayoutMode;
+  landscape?: boolean;
+  pageSize?: 'A4' | 'A5';
+  defaultFileName?: string;
+  relativePath?: string;
+  saveAsDialog?: boolean;
+}): Promise<{ bytes: Uint8Array; savedPath?: string; canceled?: boolean }> {
+  const bridge = getElectronPdfBridge();
+  if (!bridge?.renderHtmlToPdf) {
+    throw new PdfEngineUnavailableError();
+  }
+
+  const res = await bridge.renderHtmlToPdf({
+    htmlContent: params.htmlContent,
+    defaultFileName: params.defaultFileName,
+    relativePath: params.relativePath,
+    printLayout: params.printLayout,
+    landscape: params.landscape,
+    pageSize: params.pageSize,
+    saveAsDialog: params.saveAsDialog,
+    returnPdfBytes: true,
+  });
+
+  if (res?.canceled) {
+    return { bytes: new Uint8Array(), canceled: true };
+  }
+
+  if (!res?.ok || !res.pdfBytesBase64) {
+    throw new PdfRenderError(
+      `ไม่สามารถสร้างไฟล์ PDF (${params.contextLabel}) ได้: ${
+        res?.error || 'Electron PDF Engine ไม่ตอบกลับข้อมูล'
+      } กรุณาลองใหม่อีกครั้ง`
+    );
+  }
+
+  const bytes = decodeBase64ToUint8Array(res.pdfBytesBase64);
+  assertValidPdfBytes(bytes, params.contextLabel);
+  return { bytes, savedPath: res.savedPath };
+}
+
+/**
+ * Save Original Document Archive PDF cleanly to Documents/{BE_YEAR}/{MONTH}/{DOC_NO}.pdf.
+ * NEVER overwrites an existing canonical original PDF.
+ */
+export async function archiveOriginalDocumentPdf(
+  doc: FinancialDocument,
+  settings: ShopSettings,
+  layoutOverride?: PrintLayoutMode
+): Promise<{ ok: boolean; savedPath?: string; preservedExisting?: boolean; bytes?: Uint8Array }> {
+  const bridge = getElectronPdfBridge();
+  if (!bridge?.saveDocumentPdf) {
+    throw new PdfEngineUnavailableError();
+  }
+  const activeLayout: PrintLayoutMode =
+    layoutOverride || settings.printLayout || DEFAULT_PRINT_LAYOUT;
+  const htmlContent = buildPrintableDocumentHtml({
+    document: doc,
+    settings,
+    copyMode: 'ORIGINAL',
+    layout: activeLayout,
+  });
+  const res = await bridge.saveDocumentPdf({
+    docNo: doc.documentNumber,
+    issueDate: doc.issueDate,
+    relativePath: getCanonicalPdfRelativePath(doc),
+    printLayout: activeLayout,
+    htmlContent,
+    returnPdfBytes: true,
+    overwrite: false,
+  });
+  if (!res?.ok) {
+    throw new PdfRenderError(
+      `ไม่สามารถจัดเก็บไฟล์ PDF ต้นฉบับ (${doc.documentNumber}) ได้: ${
+        res?.error || 'เกิดข้อผิดพลาดในการสร้างไฟล์'
+      }`
+    );
+  }
+  const bytes = res.pdfBytesBase64 ? decodeBase64ToUint8Array(res.pdfBytesBase64) : undefined;
+  if (bytes) assertValidPdfBytes(bytes, doc.documentNumber);
+  return {
+    ok: true,
+    savedPath: res.savedPath,
+    preservedExisting: Boolean(res.preservedExisting),
+    bytes,
+  };
+}
+
+/**
+ * Generate real Thai PDF bytes for a single document (copy / historical reprint / export).
+ * Uses the exact same unified HTML template as Preview & Printing, and NEVER overwrites the canonical archive.
  */
 export async function generateDocumentPdfBytes(
   doc: FinancialDocument,
@@ -458,64 +289,51 @@ export async function generateDocumentPdfBytes(
 ): Promise<Uint8Array> {
   const activeLayout: PrintLayoutMode =
     layoutOverride || settings.printLayout || DEFAULT_PRINT_LAYOUT;
+  const htmlContent = buildPrintableDocumentHtml({
+    document: doc,
+    settings,
+    copyMode,
+    layout: activeLayout,
+  });
 
-  const win =
-    typeof window !== 'undefined'
-      ? (window as unknown as {
-          minitaxElectronAPI?: {
-            saveDocumentPdf?: (payload: {
-              docNo: string;
-              issueDate: string;
-              relativePath: string;
-              printLayout: PrintLayoutMode;
-              htmlContent: string;
-              returnPdfBytes?: boolean;
-            }) => Promise<{ ok: boolean; savedPath?: string; pdfBytesBase64?: string }>;
-          };
-        })
-      : undefined;
-
-  if (win?.minitaxElectronAPI?.saveDocumentPdf) {
-    const htmlContent = buildPrintableDocumentHtml({
-      document: doc,
-      settings,
-      copyMode,
-      layout: activeLayout,
+  const bridge = getElectronPdfBridge();
+  if (bridge?.renderHtmlToPdf) {
+    const rendered = await renderHtmlToPdfBytes({
+      htmlContent,
+      contextLabel: doc.documentNumber,
+      printLayout: activeLayout,
     });
-    const res = await win.minitaxElectronAPI.saveDocumentPdf({
+    return rendered.bytes;
+  }
+
+  // Fallback ONLY to non-overwriting saveDocumentPdf if running an older preload bridge
+  if (bridge?.saveDocumentPdf) {
+    const stamp = Date.now();
+    const res = await bridge.saveDocumentPdf({
       docNo: doc.documentNumber,
       issueDate: doc.issueDate,
-      relativePath: getCanonicalPdfRelativePath(doc),
+      relativePath: `Reports/Reprints/${(doc.documentNumber || 'DOC').replace(/[^a-zA-Z0-9_-]/g, '_')}_${copyMode}_${stamp}.pdf`,
       printLayout: activeLayout,
       htmlContent,
       returnPdfBytes: true,
+      overwrite: true,
     });
     if (res?.ok && res.pdfBytesBase64) {
-      return decodeBase64ToUint8Array(res.pdfBytesBase64);
+      const bytes = decodeBase64ToUint8Array(res.pdfBytesBase64);
+      assertValidPdfBytes(bytes, doc.documentNumber);
+      return bytes;
     }
+    throw new PdfRenderError(
+      `ไม่สามารถสร้างไฟล์ PDF (${doc.documentNumber}) ได้: ${res?.error || 'ไม่พบข้อมูล PDF'}`
+    );
   }
 
-  const docMeta = DOCUMENT_TYPE_LABELS_TH[doc.documentType];
-  const spec = PRINT_LAYOUT_SPECS[activeLayout] || PRINT_LAYOUT_SPECS[DEFAULT_PRINT_LAYOUT];
-  const sheets = planSheetsForDocuments([doc], activeLayout, settings, copyMode);
-
-  const contractMetaPart =
-    doc.contractNumber && doc.contractNumber.trim()
-      ? ` | สัญญา: ${doc.contractNumber.trim()}`
-      : '';
-
-  return buildPdfDocumentFromPlannedSheets({
-    sheets,
-    title: `${doc.documentNumber} - ${docMeta.title} (${spec.labelTh})`,
-    subject: `${doc.sellerSnapshot.shopName} | ผู้ซื้อ: ${doc.buyerSnapshot.name}${contractMetaPart} | วันที่: ${formatBuddhistDate(
-      doc.issueDate
-    )} | ยอดรวม ${formatSatang(doc.grandTotalSatang)} บาท (${doc.thaiAmountInWords})`,
-  });
+  throw new PdfEngineUnavailableError();
 }
 
 /**
- * Generate combined multi-page `%PDF-1.4` bytes for multiple documents using the unified sheet planner.
- * Ideal for bulk export ("ส่งออก PDF รวมหลายเอกสาร") and 2-documents-per-sheet printing.
+ * Generate real Thai combined multi-page PDF bytes for multiple documents using the unified HTML template.
+ * NEVER falls back to legacy ASCII Courier PDF generation.
  */
 export async function generateBulkDocumentPdfBytes(
   docs: FinancialDocument[],
@@ -529,74 +347,60 @@ export async function generateBulkDocumentPdfBytes(
 
   const activeLayout: PrintLayoutMode =
     layoutOverride || settings.printLayout || DEFAULT_PRINT_LAYOUT;
-  const spec = PRINT_LAYOUT_SPECS[activeLayout] || PRINT_LAYOUT_SPECS[DEFAULT_PRINT_LAYOUT];
   const sheets = planSheetsForDocuments(docs, activeLayout, settings, copyMode);
 
-  const win =
-    typeof window !== 'undefined'
-      ? (window as unknown as {
-          minitaxElectronAPI?: {
-            saveDocumentPdf?: (payload: {
-              docNo: string;
-              issueDate: string;
-              relativePath: string;
-              printLayout: PrintLayoutMode;
-              htmlContent: string;
-              returnPdfBytes?: boolean;
-            }) => Promise<{ ok: boolean; savedPath?: string; pdfBytesBase64?: string }>;
-          };
-        })
-      : undefined;
+  const htmlContent = buildBulkPrintableDocumentHtml({
+    documents: docs,
+    settings,
+    copyMode,
+    layout: activeLayout,
+  });
 
-  if (win?.minitaxElectronAPI?.saveDocumentPdf) {
-    const htmlContent = buildBulkPrintableDocumentHtml({
-      documents: docs,
-      settings,
-      copyMode,
-      layout: activeLayout,
+  const bridge = getElectronPdfBridge();
+  if (bridge?.renderHtmlToPdf) {
+    const rendered = await renderHtmlToPdfBytes({
+      htmlContent,
+      contextLabel: `PDF รวม ${docs.length} เอกสาร`,
+      printLayout: activeLayout,
     });
+    return { bytes: rendered.bytes, sheetCount: sheets.length };
+  }
+
+  if (bridge?.saveDocumentPdf) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const firstDate = docs[0].issueDate || new Date().toISOString().slice(0, 10);
-    const buddhistYear = (Number(firstDate.slice(0, 4)) || 2026) + 543;
-    const month = firstDate.slice(5, 7) || '11';
-    const res = await win.minitaxElectronAPI.saveDocumentPdf({
+    const res = await bridge.saveDocumentPdf({
       docNo: `BATCH-${docs.length}-DOCS`,
-      issueDate: firstDate,
-      relativePath: `Documents/${buddhistYear}/${month}/MiniTax_Batch_${docs.length}_${stamp}.pdf`,
+      issueDate: docs[0].issueDate || new Date().toISOString().slice(0, 10),
+      relativePath: `Reports/Batch/MiniTax_Batch_${docs.length}_${stamp}.pdf`,
       printLayout: activeLayout,
       htmlContent,
       returnPdfBytes: true,
+      overwrite: true,
     });
     if (res?.ok && res.pdfBytesBase64) {
-      return {
-        bytes: decodeBase64ToUint8Array(res.pdfBytesBase64),
-        sheetCount: sheets.length,
-      };
+      const bytes = decodeBase64ToUint8Array(res.pdfBytesBase64);
+      assertValidPdfBytes(bytes, `PDF รวม ${docs.length} เอกสาร`);
+      return { bytes, sheetCount: sheets.length };
     }
+    throw new PdfRenderError(
+      `ไม่สามารถสร้างไฟล์ PDF รวม (${docs.length} เอกสาร) ได้: ${res?.error || 'ไม่พบข้อมูล PDF'}`
+    );
   }
 
-  const firstDoc = docs[0];
-  const lastDoc = docs[docs.length - 1];
-  const bytes = buildPdfDocumentFromPlannedSheets({
-    sheets,
-    title: `MiniTax Lite V2.0 Batch PDF (${docs.length} Documents - ${spec.labelTh})`,
-    subject: `${docs[0].sellerSnapshot.shopName} | ${firstDoc.documentNumber} - ${lastDoc.documentNumber} (${docs.length} เอกสาร, ${sheets.length} แผ่น)`,
-  });
-
-  return { bytes, sheetCount: sheets.length };
+  throw new PdfEngineUnavailableError();
 }
 
 /**
- * Trigger browser or desktop download of an actual `.pdf` file for a document.
+ * Download or save (via Electron Save Dialog when requested) a real Thai PDF file for a single document.
  */
 export async function downloadDocumentPdfFile(
   doc: FinancialDocument,
   settings: ShopSettings,
   copyMode: 'ORIGINAL' | 'COPY' = 'ORIGINAL',
-  layoutOverride?: PrintLayoutMode
+  layoutOverride?: PrintLayoutMode,
+  options?: { saveAsDialog?: boolean }
 ): Promise<string> {
   const activeLayout = layoutOverride || settings.printLayout || DEFAULT_PRINT_LAYOUT;
-  const pdfBytes = await generateDocumentPdfBytes(doc, settings, copyMode, activeLayout);
   const spec = PRINT_LAYOUT_SPECS[activeLayout] || PRINT_LAYOUT_SPECS[DEFAULT_PRINT_LAYOUT];
   const suffix = spec.isDualCopy
     ? 'ต้นฉบับและสำเนา'
@@ -605,23 +409,45 @@ export async function downloadDocumentPdfFile(
     : 'สำเนา';
   const fileName = `${doc.documentNumber}_${suffix}.pdf`;
 
-  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-    const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  const bridge = getElectronPdfBridge();
+  if (bridge?.renderHtmlToPdf && options?.saveAsDialog) {
+    const htmlContent = buildPrintableDocumentHtml({
+      document: doc,
+      settings,
+      copyMode,
+      layout: activeLayout,
+    });
+    const res = await renderHtmlToPdfBytes({
+      htmlContent,
+      contextLabel: doc.documentNumber,
+      printLayout: activeLayout,
+      defaultFileName: fileName,
+      saveAsDialog: true,
+    });
+    if (res.canceled) return '';
+    return res.savedPath || fileName;
   }
 
+  const pdfBytes = await generateDocumentPdfBytes(doc, settings, copyMode, activeLayout);
+  if (bridge?.saveBinaryFile && options?.saveAsDialog) {
+    const saved = await bridge.saveBinaryFile({
+      defaultFileName: fileName,
+      bytesBase64: encodeUint8ArrayToBase64(pdfBytes),
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+      saveAsDialog: true,
+    });
+    if (saved.canceled) return '';
+    if (!saved.ok) throw new PdfRenderError(saved.error || 'ไม่สามารถบันทึกไฟล์ PDF ได้');
+    return saved.savedPath || fileName;
+  }
+
+  const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  triggerBlobDownloadInBrowser(blob, fileName);
   return fileName;
 }
 
 /**
- * Download a combined multi-page `.pdf` file for multiple selected documents.
+ * Download a combined multi-page Thai `.pdf` file for multiple selected documents.
  */
 export async function downloadBulkCombinedPdfFile(
   docs: FinancialDocument[],
@@ -639,17 +465,8 @@ export async function downloadBulkCombinedPdfFile(
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const fileName = `MiniTax_Combined_${docs.length}docs_${stamp}.pdf`;
 
-  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-    const blob = new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-  }
+  const blob = new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' });
+  triggerBlobDownloadInBrowser(blob, fileName);
 
   return { fileName, sheetCount, docCount: docs.length };
 }
