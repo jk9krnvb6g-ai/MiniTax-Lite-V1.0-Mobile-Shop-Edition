@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   Eye,
@@ -45,12 +45,12 @@ import {
 import { formatBuddhistDate, formatSatang } from '../utils/finance';
 import {
   DOCUMENT_TYPE_LABELS_TH,
-  downloadBulkCombinedPdfFile,
-  downloadDocumentPdfFile,
   getPdfExportLimitationNoticeTh,
   isDesktopPdfEngineAvailable,
-} from '../utils/pdfEngine';
-import { exportBulkDocumentsPdfZip } from '../utils/exportEngine';
+} from '../utils/documentLabels';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { paginateItems } from '../utils/analyticsFilter';
+import { Pagination } from './ui/InteractiveAnalytics';
 import { BulkPrintConfirmationDialog } from './ConfirmationDialog';
 import { RelatedDocumentMode } from './DocumentIssuanceView';
 import { ToastVariant } from './ToastNotification';
@@ -145,6 +145,9 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
   onNotifyToast,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 150);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [showFilters, setShowFilters] = useState(false);
 
   // Filters: Default ISSUED = เอกสารปกติ (hides soft-deleted documents!)
@@ -198,7 +201,7 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
   }, [documents]);
 
   const filteredDocuments = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     return documents
       .filter((doc) => {
         if (!matchesDocumentHistoryFilter(doc, statusFilter)) return false;
@@ -244,7 +247,7 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
       });
   }, [
     documents,
-    searchQuery,
+    debouncedSearchQuery,
     typeFilter,
     statusFilter,
     selectedYear,
@@ -252,6 +255,15 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
     startDate,
     endDate,
   ]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearchQuery, typeFilter, statusFilter, selectedYear, selectedMonth, startDate, endDate]);
+
+  const paginatedDocuments = useMemo(
+    () => paginateItems(filteredDocuments, page, pageSize),
+    [filteredDocuments, page, pageSize]
+  );
 
   const docsById = useMemo(() => {
     const map = new Map<string, FinancialDocument>();
@@ -332,6 +344,7 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
 
   const handleSinglePdfDownload = async (doc: FinancialDocument) => {
     try {
+      const { downloadDocumentPdfFile } = await import('../utils/pdfEngine');
       const savedTarget = await downloadDocumentPdfFile(doc, settings, 'ORIGINAL', undefined, {
         saveAsDialog: isDesktopPdfEngineAvailable(),
       });
@@ -365,6 +378,7 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
         selectedPrintableDocs.length >= 2
           ? 'A4_PORTRAIT_TWO_DOCS_PER_SHEET'
           : normalizeSelectablePrintLayout(settings.printLayout);
+      const { downloadBulkCombinedPdfFile } = await import('../utils/pdfEngine');
       const res = await downloadBulkCombinedPdfFile(
         selectedPrintableDocs,
         settings,
@@ -401,6 +415,7 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
     setBulkBusyAction('ZIP');
     try {
       const layout = normalizeSelectablePrintLayout(settings.printLayout);
+      const { exportBulkDocumentsPdfZip } = await import('../utils/exportEngine');
       const res = await exportBulkDocumentsPdfZip({
         documents: selectedPrintableDocs,
         settings,
@@ -946,7 +961,7 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredDocuments.map((doc) => {
+                paginatedDocuments.items.map((doc) => {
                   const meta = DOCUMENT_TYPE_LABELS_TH[doc.documentType];
                   const isCancelled = doc.status === 'CANCELLED';
                   const isReplaced = doc.status === 'REPLACED';
@@ -1273,6 +1288,24 @@ export const DocumentHistoryView: React.FC<DocumentHistoryViewProps> = ({
             </tbody>
           </table>
         </div>
+        {filteredDocuments.length > 0 && (
+          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70">
+            <Pagination
+              currentPage={paginatedDocuments.currentPage}
+              totalPages={paginatedDocuments.totalPages}
+              totalItems={paginatedDocuments.totalItems}
+              startIndex={paginatedDocuments.startIndex}
+              endIndex={paginatedDocuments.endIndex}
+              pageSize={paginatedDocuments.pageSize}
+              pageSizeOptions={[25, 50, 100]}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Bulk Print Confirmation Dialog */}

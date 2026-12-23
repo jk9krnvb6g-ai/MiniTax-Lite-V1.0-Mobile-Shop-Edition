@@ -6,7 +6,7 @@ import {
   ShopSettings,
 } from '../types/minitax';
 import { formatBuddhistDate, formatSatang } from '../utils/finance';
-import { DOCUMENT_TYPE_LABELS_TH } from '../utils/pdfEngine';
+import { DOCUMENT_TYPE_LABELS_TH } from '../utils/documentLabels';
 import {
   DEFAULT_PRINT_LAYOUT,
   DocumentPageSlice,

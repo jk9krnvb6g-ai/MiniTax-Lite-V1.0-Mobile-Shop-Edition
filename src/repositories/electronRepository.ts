@@ -64,6 +64,27 @@ export interface MinitaxElectronBridge {
     primaryCustomerId: string,
     duplicateCustomerIds: string[]
   ) => Promise<{ ok: boolean; primaryCustomer: Customer; deletedIds: string[]; messageTh: string }>;
+  getCustomers?: () => Promise<Customer[]>;
+  getPurchaseVatRecords?: () => Promise<PurchaseVatRecord[]>;
+  getAuditLogs?: () => Promise<AuditLogRecord[]>;
+  getGpuDiagnostics?: () => Promise<{
+    hardwareAccelerationDisabled: boolean;
+    gpuFeatureStatus: Record<string, string> | null;
+    memory: { rssMb: number; heapUsedMb: number; heapTotalMb: number };
+  }>;
+  queryDocumentsPage?: (query: {
+    limit?: number;
+    offset?: number;
+    status?: string;
+    isDeleted?: boolean;
+    taxPeriod?: string;
+    documentType?: string;
+  }) => Promise<{
+    items: FinancialDocument[];
+    totalCount: number;
+    grandTotalSatang: number;
+    vatAmountSatang: number;
+  }>;
   getMasterSuggestions?: (category?: MasterSuggestionCategory) => Promise<MasterSuggestion[]>;
   saveMasterSuggestion?: (input: SaveSuggestionInput) => Promise<SuggestionMutationResult>;
   renameMasterSuggestion?: (
@@ -294,6 +315,38 @@ export function createElectronRepository() {
         throw new Error('ไม่พบตัวเชื่อมต่อฐานข้อมูล SQLite สำหรับรวมข้อมูลลูกค้า');
       }
       return await bridge.mergeCustomers(primaryCustomerId, duplicateCustomerIds);
+    },
+
+    async getCustomers(): Promise<Customer[]> {
+      if (!bridge?.getCustomers) return [];
+      return await bridge.getCustomers();
+    },
+
+    async getPurchaseVatRecords(): Promise<PurchaseVatRecord[]> {
+      if (!bridge?.getPurchaseVatRecords) return [];
+      return await bridge.getPurchaseVatRecords();
+    },
+
+    async getAuditLogs(): Promise<AuditLogRecord[]> {
+      if (!bridge?.getAuditLogs) return [];
+      return await bridge.getAuditLogs();
+    },
+
+    async getGpuDiagnostics() {
+      if (!bridge?.getGpuDiagnostics) return null;
+      return await bridge.getGpuDiagnostics();
+    },
+
+    async queryDocumentsPage(query: {
+      limit?: number;
+      offset?: number;
+      status?: string;
+      isDeleted?: boolean;
+      taxPeriod?: string;
+      documentType?: string;
+    }) {
+      if (!bridge?.queryDocumentsPage) return null;
+      return await bridge.queryDocumentsPage(query);
     },
 
     async getMasterSuggestions(category?: MasterSuggestionCategory) {

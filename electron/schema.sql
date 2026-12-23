@@ -270,3 +270,7 @@ CREATE INDEX IF NOT EXISTS idx_purchase_vat_invoice ON purchase_vat(invoice_numb
 CREATE INDEX IF NOT EXISTS idx_purchase_vat_period ON purchase_vat(tax_period);
 CREATE INDEX IF NOT EXISTS idx_master_suggestions_cat_norm ON master_suggestions(category, normalized_parent_brand, normalized_value);
 CREATE INDEX IF NOT EXISTS idx_master_suggestions_usage ON master_suggestions(category, usage_count DESC, last_used_at DESC);
+CREATE INDEX IF NOT EXISTS idx_device_identifiers_item_id ON device_identifiers(document_item_id);
+CREATE INDEX IF NOT EXISTS idx_documents_status_deleted_issue_created ON documents(status, is_deleted, issue_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_documents_period_status ON documents(tax_period, status, is_deleted);
+

@@ -38,21 +38,11 @@ import {
   toBuddhistYear,
 } from '../utils/finance';
 import {
-  exportDocumentsToExcel,
-  exportPurchaseVatToExcel,
-  generateAccountantExportPackageZip,
-} from '../utils/exportEngine';
-import {
   DOCUMENT_TYPE_LABELS_TH,
   getPdfExportLimitationNoticeTh,
   isDesktopPdfEngineAvailable,
-} from '../utils/pdfEngine';
-import {
-  downloadNetVatEstimateReportPdf,
-  downloadPurchaseVatReportPdf,
-  downloadSalesSummaryReportPdf,
-  downloadSalesVatReportPdf,
-} from '../utils/reportEngine';
+} from '../utils/documentLabels';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { getElectronBridge } from '../repositories/electronRepository';
 import {
   aggregateTopBrands,
@@ -138,6 +128,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
 
   // Smart facets
   const [searchText, setSearchText] = useState('');
+  const debouncedSearchText = useDebouncedValue(searchText, 150);
   const [filterDocTypes, setFilterDocTypes] = useState<DocumentType[]>([]);
   const [filterStatuses, setFilterStatuses] = useState<DocumentStatus[]>([]);
   const [filterDeletedMode, setFilterDeletedMode] = useState<DeletedVisibilityFilter>('ALL');
@@ -263,7 +254,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
     const minNum = minAmountStr.trim() !== '' ? Number(minAmountStr) : null;
     const maxNum = maxAmountStr.trim() !== '' ? Number(maxAmountStr) : null;
     return {
-      searchText: searchText.trim() || undefined,
+      searchText: debouncedSearchText.trim() || undefined,
       documentTypes: filterDocTypes.length > 0 ? filterDocTypes : undefined,
       statuses: filterStatuses.length > 0 ? filterStatuses : undefined,
       deletedMode: filterDeletedMode === 'ALL' ? undefined : filterDeletedMode,
@@ -278,7 +269,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
       maxAmountBaht: maxNum !== null && Number.isFinite(maxNum) ? maxNum : null,
     };
   }, [
-    searchText,
+    debouncedSearchText,
     filterDocTypes,
     filterStatuses,
     filterDeletedMode,
@@ -500,6 +491,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
     setZipProgress({ step: 'กำลังเตรียมข้อมูล...', current: 0, total: 1 });
     try {
       const desktopReady = isDesktopPdfEngineAvailable();
+      const { generateAccountantExportPackageZip } = await import('../utils/exportEngine');
       const result = await generateAccountantExportPackageZip({
         settings,
         documents,
@@ -532,6 +524,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
     setExportingExcel(true);
     setExportFeedback(null);
     try {
+      const { exportDocumentsToExcel } = await import('../utils/exportEngine');
       const res = await exportDocumentsToExcel(
         settings,
         salesFilteredDocs,
@@ -563,6 +556,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
     setExportingPdf(true);
     setExportFeedback(null);
     try {
+      const { downloadSalesSummaryReportPdf } = await import('../utils/reportEngine');
       const res = await downloadSalesSummaryReportPdf({
         settings,
         documents: salesFilteredDocs,
@@ -597,8 +591,9 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
     const desktopReady = isDesktopPdfEngineAvailable();
     try {
       let res: { fileName: string; savedPath?: string; canceled?: boolean };
+      const reportEngine = await import('../utils/reportEngine');
       if (kind === 'VAT_SALES_PDF') {
-        res = await downloadSalesVatReportPdf({
+        res = await reportEngine.downloadSalesVatReportPdf({
           settings,
           documents: outputVatDocs,
           periodLabel: vatPeriodText,
@@ -606,7 +601,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
           saveAsDialog: desktopReady,
         });
       } else if (kind === 'VAT_PURCHASE_PDF') {
-        res = await downloadPurchaseVatReportPdf({
+        res = await reportEngine.downloadPurchaseVatReportPdf({
           settings,
           records: periodPurchaseVat,
           periodLabel: vatPeriodText,
@@ -614,7 +609,7 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
           saveAsDialog: desktopReady,
         });
       } else {
-        res = await downloadNetVatEstimateReportPdf({
+        res = await reportEngine.downloadNetVatEstimateReportPdf({
           settings,
           documents: outputVatDocs,
           purchaseVatRecords: periodPurchaseVat,
@@ -1534,12 +1529,14 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  void exportDocumentsToExcel(
-                    settings,
-                    outputVatDocs,
-                    `03_รายงานภาษีขาย_${monthPeriodKey}.xlsx`,
-                    formatTaxPeriodThai(monthPeriodKey),
-                    { saveAsDialog: isDesktopPdfEngineAvailable() }
+                  void import('../utils/exportEngine').then(({ exportDocumentsToExcel }) =>
+                    exportDocumentsToExcel(
+                      settings,
+                      outputVatDocs,
+                      `03_รายงานภาษีขาย_${monthPeriodKey}.xlsx`,
+                      formatTaxPeriodThai(monthPeriodKey),
+                      { saveAsDialog: isDesktopPdfEngineAvailable() }
+                    )
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold"
@@ -1559,11 +1556,13 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  void exportPurchaseVatToExcel(
-                    settings,
-                    periodPurchaseVat,
-                    `05_รายงานภาษีซื้อ_${monthPeriodKey}.xlsx`,
-                    formatTaxPeriodThai(monthPeriodKey)
+                  void import('../utils/exportEngine').then(({ exportPurchaseVatToExcel }) =>
+                    exportPurchaseVatToExcel(
+                      settings,
+                      periodPurchaseVat,
+                      `05_รายงานภาษีซื้อ_${monthPeriodKey}.xlsx`,
+                      formatTaxPeriodThai(monthPeriodKey)
+                    )
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold"
@@ -1957,12 +1956,14 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  void exportDocumentsToExcel(
-                    settings,
-                    outputVatDocs,
-                    `03_รายงานภาษีขาย_${monthPeriodKey}.xlsx`,
-                    formatTaxPeriodThai(monthPeriodKey),
-                    { saveAsDialog: isDesktopPdfEngineAvailable() }
+                  void import('../utils/exportEngine').then(({ exportDocumentsToExcel }) =>
+                    exportDocumentsToExcel(
+                      settings,
+                      outputVatDocs,
+                      `03_รายงานภาษีขาย_${monthPeriodKey}.xlsx`,
+                      formatTaxPeriodThai(monthPeriodKey),
+                      { saveAsDialog: isDesktopPdfEngineAvailable() }
+                    )
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 border border-[#E2E8F0] rounded-xl text-xs font-semibold text-slate-700"
@@ -1973,11 +1974,13 @@ export const ReportsAndTaxView: React.FC<ReportsAndTaxViewProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  void exportPurchaseVatToExcel(
-                    settings,
-                    periodPurchaseVat,
-                    `05_รายงานภาษีซื้อ_${monthPeriodKey}.xlsx`,
-                    formatTaxPeriodThai(monthPeriodKey)
+                  void import('../utils/exportEngine').then(({ exportPurchaseVatToExcel }) =>
+                    exportPurchaseVatToExcel(
+                      settings,
+                      periodPurchaseVat,
+                      `05_รายงานภาษีซื้อ_${monthPeriodKey}.xlsx`,
+                      formatTaxPeriodThai(monthPeriodKey)
+                    )
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 border border-[#E2E8F0] rounded-xl text-xs font-semibold text-slate-700"

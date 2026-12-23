@@ -14,9 +14,9 @@ import {
   satangToBaht,
 } from './finance';
 import { MINITAX_APP_VERSION, MINITAX_BUILD_REVISION, sha256Hex } from './maintenance';
+import { DOCUMENT_TYPE_LABELS_TH } from './documentLabels';
 import {
   decodeBase64ToUint8Array,
-  DOCUMENT_TYPE_LABELS_TH,
   encodeUint8ArrayToBase64,
   generateDocumentPdfBytes,
   getCanonicalPdfRelativePath,

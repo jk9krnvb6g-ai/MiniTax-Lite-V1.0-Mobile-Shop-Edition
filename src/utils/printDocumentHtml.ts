@@ -10,7 +10,7 @@ import {
   PRINT_LAYOUT_SPECS,
   PrintLayoutSpec,
 } from './printLayout';
-import { DOCUMENT_TYPE_LABELS_TH } from './pdfEngine';
+import { DOCUMENT_TYPE_LABELS_TH } from './documentLabels';
 
 function escapeHtml(raw: unknown): string {
   return String(raw ?? '')

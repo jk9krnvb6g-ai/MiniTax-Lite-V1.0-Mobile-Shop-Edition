@@ -48,7 +48,7 @@ import {
   formatBuddhistDate,
   formatSatang,
 } from '../utils/finance';
-import { DOCUMENT_TYPE_LABELS_TH } from '../utils/pdfEngine';
+import { DOCUMENT_TYPE_LABELS_TH } from '../utils/documentLabels';
 import {
   aggregateTopBrands,
   aggregateTopProducts,
@@ -649,6 +649,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     fill="#2563EB"
                     radius={[6, 6, 0, 0]}
                     maxBarSize={38}
+                    isAnimationActive={false}
                     className="cursor-pointer"
                     onClick={(data) => {
                       const payload = (data as { payload?: { label: string; bucketKey: string; docs: FinancialDocument[] } })?.payload;
@@ -667,6 +668,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     fill="#7C3AED"
                     radius={[6, 6, 0, 0]}
                     maxBarSize={28}
+                    isAnimationActive={false}
                     className="cursor-pointer"
                     onClick={(data) => {
                       const payload = (data as { payload?: { label: string; bucketKey: string; docs: FinancialDocument[] } })?.payload;
@@ -713,6 +715,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       innerRadius={48}
                       outerRadius={76}
                       paddingAngle={3}
+                      isAnimationActive={false}
                       className="cursor-pointer"
                       onClick={(entry) => {
                         const row = entry as { name?: string; docType?: string; docs?: FinancialDocument[] };

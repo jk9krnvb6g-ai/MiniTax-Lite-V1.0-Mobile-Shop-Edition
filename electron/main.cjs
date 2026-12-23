@@ -393,7 +393,10 @@ function initSqliteDatabase(dirs, options = {}) {
       // Ensure composite query indexes and master_suggestions tables/flags exist without re-running full DDL
       candidateDb.exec(
         'CREATE INDEX IF NOT EXISTS idx_documents_issue_created ON documents(issue_date DESC, created_at DESC);' +
-          'CREATE INDEX IF NOT EXISTS idx_document_items_doc_line ON document_items(document_id, line_number ASC);'
+          'CREATE INDEX IF NOT EXISTS idx_document_items_doc_line ON document_items(document_id, line_number ASC);' +
+          'CREATE INDEX IF NOT EXISTS idx_device_identifiers_item_id ON device_identifiers(document_item_id);' +
+          'CREATE INDEX IF NOT EXISTS idx_documents_status_deleted_issue_created ON documents(status, is_deleted, issue_date DESC, created_at DESC);' +
+          'CREATE INDEX IF NOT EXISTS idx_documents_period_status ON documents(tax_period, status, is_deleted);'
       );
       if (typeof maintenance.ensureMasterDataTablesAndSeed === 'function') {
         maintenance.ensureMasterDataTablesAndSeed(candidateDb);
@@ -3359,6 +3362,13 @@ if (app && !isUpdaterMode) {
     }
   }
 
+  if (
+    process.env.MINITAX_DISABLE_GPU === '1' &&
+    typeof app.disableHardwareAcceleration === 'function'
+  ) {
+    app.disableHardwareAcceleration();
+  }
+
   app.whenReady().then(() => {
     if (isSmokeTestMode) {
       void runHeadlessSmokeTest();
@@ -3438,6 +3448,105 @@ if (app && !isUpdaterMode) {
     ipcMain.handle('minitax:merge-customers', (_event, { primaryCustomerId, duplicateCustomerIds }) => {
       if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
       return mergeCustomersInDb(db, primaryCustomerId, duplicateCustomerIds);
+    });
+
+    ipcMain.handle('minitax:get-customers', () => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return readCustomersFromDb(db);
+    });
+
+    ipcMain.handle('minitax:get-purchase-vat', () => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return readPurchaseVatFromDb(db);
+    });
+
+    ipcMain.handle('minitax:get-audit-logs', () => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      return readAuditLogsFromDb(db);
+    });
+
+    ipcMain.handle('minitax:get-gpu-diagnostics', () => {
+      const mem = process.memoryUsage();
+      const gpuStatus = typeof app.getGPUFeatureStatus === 'function' ? app.getGPUFeatureStatus() : null;
+      return {
+        hardwareAccelerationDisabled:
+          process.env.MINITAX_DISABLE_GPU === '1' ||
+          (Array.isArray(process.argv) && process.argv.includes('--disable-gpu')),
+        gpuFeatureStatus: gpuStatus,
+        memory: {
+          rssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
+          heapUsedMb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
+          heapTotalMb: Math.round((mem.heapTotal / 1024 / 1024) * 10) / 10
+        }
+      };
+    });
+
+    ipcMain.handle('minitax:query-documents-page', (_event, query = {}) => {
+      if (!db) throw new Error(dbInitError || 'ไม่พบการเชื่อมต่อฐานข้อมูล SQLite');
+      const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 500);
+      const offset = Math.max(Number(query.offset) || 0, 0);
+      const whereParts = [];
+      const params = [];
+      if (query.status) {
+        whereParts.push('status = ?');
+        params.push(String(query.status));
+      }
+      if (typeof query.isDeleted === 'boolean') {
+        whereParts.push('is_deleted = ?');
+        params.push(query.isDeleted ? 1 : 0);
+      }
+      if (query.taxPeriod) {
+        whereParts.push('tax_period = ?');
+        params.push(String(query.taxPeriod));
+      }
+      if (query.documentType) {
+        whereParts.push('document_type = ?');
+        params.push(String(query.documentType));
+      }
+      const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+      const summary = db
+        .prepare(
+          `SELECT COUNT(*) AS totalCount,
+                  COALESCE(SUM(grand_total_satang), 0) AS grandTotalSatang,
+                  COALESCE(SUM(vat_amount_satang), 0) AS vatAmountSatang
+           FROM documents ${whereSql}`
+        )
+        .get(...params);
+      const pageRows = db
+        .prepare(
+          `SELECT * FROM documents ${whereSql}
+           ORDER BY issue_date DESC, created_at DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(...params, limit, offset);
+      if (pageRows.length === 0) {
+        return {
+          items: [],
+          totalCount: Number(summary?.totalCount || 0),
+          grandTotalSatang: Number(summary?.grandTotalSatang || 0),
+          vatAmountSatang: Number(summary?.vatAmountSatang || 0)
+        };
+      }
+      const idPlaceholders = pageRows.map(() => '?').join(',');
+      const docIds = pageRows.map((r) => r.id);
+      const itemRows = db
+        .prepare(
+          `SELECT * FROM document_items WHERE document_id IN (${idPlaceholders}) ORDER BY document_id, line_number ASC`
+        )
+        .all(...docIds);
+      const deviceRows = db
+        .prepare(
+          `SELECT dev.* FROM device_identifiers dev
+           INNER JOIN document_items di ON di.id = dev.document_item_id
+           WHERE di.document_id IN (${idPlaceholders})`
+        )
+        .all(...docIds);
+      return {
+        items: mapDocumentRows(pageRows, itemRows, deviceRows),
+        totalCount: Number(summary?.totalCount || 0),
+        grandTotalSatang: Number(summary?.grandTotalSatang || 0),
+        vatAmountSatang: Number(summary?.vatAmountSatang || 0)
+      };
     });
 
     ipcMain.handle('minitax:get-master-suggestions', (_event, category) => {

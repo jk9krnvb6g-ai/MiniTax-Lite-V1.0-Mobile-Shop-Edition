@@ -4,7 +4,8 @@ import {
   formatBuddhistDate,
   formatSatang,
 } from './finance';
-import { DOCUMENT_TYPE_LABELS_TH, renderHtmlToPdfBytes, triggerBlobDownloadInBrowser } from './pdfEngine';
+import { DOCUMENT_TYPE_LABELS_TH } from './documentLabels';
+import { renderHtmlToPdfBytes, triggerBlobDownloadInBrowser } from './pdfEngine';
 
 function escapeHtml(raw: unknown): string {
   return String(raw ?? '')

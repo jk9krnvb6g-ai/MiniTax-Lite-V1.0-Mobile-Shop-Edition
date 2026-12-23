@@ -47,7 +47,14 @@ import {
   SaveSuggestionInput,
   SuggestionMutationResult,
 } from '../types/minitax';
-import { MasterDataManagementPanel } from './MasterDataManagementPanel';
+import {
+  CustomerManagementPanel,
+  ProductMasterManagementPanel,
+} from './MasterDataManagementPanel';
+import {
+  resolveSettingsSection,
+  SettingsSectionId,
+} from '../utils/settingsNavigation';
 import {
   formatBuddhistDate,
   isValidPhoneFormat,
@@ -56,8 +63,7 @@ import {
   sanitizePhoneInput,
   sanitizeTaxIdInput,
 } from '../utils/finance';
-import { DOCUMENT_TYPE_LABELS_TH } from '../utils/pdfEngine';
-import { parseAndVerifyBackupFile } from '../utils/exportEngine';
+import { DOCUMENT_TYPE_LABELS_TH } from '../utils/documentLabels';
 import {
   normalizeSelectablePrintLayout,
   PRINT_LAYOUT_OPTIONS,
@@ -124,26 +130,8 @@ interface SettingsViewProps {
     sourceId: string,
     targetId: string
   ) => Promise<SuggestionMutationResult> | SuggestionMutationResult;
+  onSectionActivated?: (section: SettingsSectionId) => void;
 }
-
-type SettingsGroupTab =
-  | 'SHOP_INFO'
-  | 'DOCUMENT_PRINT'
-  | 'DATA_MANAGEMENT'
-  | 'BACKUP_RESTORE'
-  | 'APP_UPDATE'
-  | 'ADVANCED'
-  | 'ABOUT';
-
-type SettingsCardId =
-  | 'SHOP_INFO'
-  | 'CUSTOMERS'
-  | 'PRODUCTS_BRANDS'
-  | 'PRINTING'
-  | 'DATABASE'
-  | 'BACKUP_RESTORE'
-  | 'APP_UPDATE'
-  | 'ABOUT';
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
@@ -172,9 +160,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRenameSuggestion,
   onDeleteSuggestion,
   onMergeSuggestions,
+  onSectionActivated,
 }) => {
-  const [activeGroup, setActiveGroup] = useState<SettingsGroupTab>('SHOP_INFO');
-  const [activeCard, setActiveCard] = useState<SettingsCardId>('SHOP_INFO');
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>('SHOP_INFO');
+  const safeSection = resolveSettingsSection(activeSection);
   const [formState, setFormState] = useState<ShopSettings>(settings);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
 
@@ -182,8 +171,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setFormState(settings);
   }, [settings]);
 
-  // Group 5 (ตั้งค่าขั้นสูง) collapsed by default
-  const [isAdvancedExpanded, setIsAdvancedExpanded] = useState(false);
+  // Expand Database / Advanced diagnostics cleanly when entering DATABASE card
+  const [isAdvancedExpanded, setIsAdvancedExpanded] = useState(true);
   const [showHealthTechDetails, setShowHealthTechDetails] = useState(false);
 
   // Restore staging preview state (.zip and .json supported)
@@ -222,9 +211,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [formError, setFormError] = useState<string | null>(null);
 
+  const savedBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedBannerTimerRef.current) {
+        clearTimeout(savedBannerTimerRef.current);
+      }
+    };
+  }, []);
+
   const showSavedToast = (msg: string) => {
     setSavedBanner(msg);
-    setTimeout(() => setSavedBanner(null), 4000);
+    if (savedBannerTimerRef.current) {
+      clearTimeout(savedBannerTimerRef.current);
+    }
+    savedBannerTimerRef.current = setTimeout(() => {
+      setSavedBanner(null);
+      savedBannerTimerRef.current = null;
+    }, 4000);
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -289,6 +294,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!file) return;
     e.target.value = '';
 
+    const { parseAndVerifyBackupFile } = await import('../utils/exportEngine');
     const result = await parseAndVerifyBackupFile(file);
     if (!result.ok || !result.rawJson) {
       setStagedBackup(null);
@@ -414,9 +420,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     showSavedToast(`บันทึก GitHub Repository ที่เชื่อถือได้: ${normalized}`);
   };
 
+  const handleSelectSection = (nextSection: SettingsSectionId) => {
+    const resolved = resolveSettingsSection(nextSection);
+    setActiveSection(resolved);
+    if (resolved === 'DATABASE') {
+      setIsAdvancedExpanded(true);
+    }
+    onSectionActivated?.(resolved);
+  };
+
   const settingsCards: Array<{
-    id: SettingsCardId;
-    group: SettingsGroupTab;
+    id: SettingsSectionId;
     title: string;
     description: string;
     icon: React.ComponentType<{ className?: string }>;
@@ -425,7 +439,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }> = [
     {
       id: 'SHOP_INFO',
-      group: 'SHOP_INFO',
       title: 'ข้อมูลร้านค้า',
       description: 'ชื่อร้าน เลขผู้เสียภาษี ที่อยู่ และการออกบิล',
       icon: Store,
@@ -433,7 +446,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     },
     {
       id: 'CUSTOMERS',
-      group: 'DATA_MANAGEMENT',
       title: 'จัดการลูกค้า',
       description: 'เพิ่ม แก้ไข รวมข้อมูล และลบลูกค้า',
       icon: Users,
@@ -442,16 +454,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     },
     {
       id: 'PRODUCTS_BRANDS',
-      group: 'DATA_MANAGEMENT',
       title: 'จัดการสินค้าและแบรนด์',
-      description: 'รายการแนะนำ ยี่ห้อ รุ่น RAM/ROM สี ประกัน',
+      description: 'ชื่อสินค้า ยี่ห้อ รุ่น RAM ความจุ สี ประกัน',
       icon: Smartphone,
       tone: 'cyan',
       meta: `${masterSuggestions.length}`,
     },
     {
       id: 'PRINTING',
-      group: 'DOCUMENT_PRINT',
       title: 'ตั้งค่าการพิมพ์',
       description: 'รูปแบบหน้ากระดาษ เลขที่เอกสาร และตัวอย่าง',
       icon: Printer,
@@ -459,7 +469,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     },
     {
       id: 'DATABASE',
-      group: 'ADVANCED',
       title: 'ฐานข้อมูล',
       description: 'ตรวจสอบความสมบูรณ์ SQLite และเลขที่รัน',
       icon: Database,
@@ -467,7 +476,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     },
     {
       id: 'BACKUP_RESTORE',
-      group: 'BACKUP_RESTORE',
       title: 'สำรองและกู้คืนข้อมูล',
       description: 'สำรองข้อมูลอัตโนมัติ ZIP และกู้คืนระบบ',
       icon: HardDriveDownload,
@@ -476,7 +484,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     },
     {
       id: 'APP_UPDATE',
-      group: 'APP_UPDATE',
       title: 'อัปเดตโปรแกรม',
       description: 'ตรวจสอบรุ่นใหม่และติดตั้งอย่างปลอดภัย',
       icon: RefreshCw,
@@ -484,7 +491,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     },
     {
       id: 'ABOUT',
-      group: 'ABOUT',
       title: 'ข้อมูลโปรแกรม',
       description: 'เวอร์ชันระบบ โครงสร้างฐานข้อมูล และสภาพแวดล้อม',
       icon: Info,
@@ -517,11 +523,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             icon={card.icon}
             tone={card.tone}
             meta={card.meta}
-            active={activeCard === card.id}
-            onClick={() => {
-              setActiveCard(card.id);
-              setActiveGroup(card.group);
-            }}
+            dataTestId={`settings-card-${card.id}`}
+            active={safeSection === card.id}
+            onClick={() => handleSelectSection(card.id)}
           />
         ))}
       </div>
@@ -529,8 +533,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* =====================================================================
           ABOUT — ข้อมูลโปรแกรม
          ===================================================================== */}
-      {activeGroup === 'ABOUT' && (
-        <section className="mt-card p-6 space-y-5">
+      {safeSection === 'ABOUT' && (
+        <section className="mt-card p-6 space-y-5" data-testid="settings-panel-ABOUT">
           <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
             <div>
               <h2 className="text-base font-bold text-[#0F172A]">ข้อมูลโปรแกรม MiniTax Lite</h2>
@@ -591,9 +595,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* =====================================================================
           GROUP 1 — ข้อมูลร้านค้า
          ===================================================================== */}
-      {activeGroup === 'SHOP_INFO' && (
+      {safeSection === 'SHOP_INFO' && (
         <form
           onSubmit={handleSave}
+          data-testid="settings-panel-SHOP_INFO"
           className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5"
         >
           <h2 className="text-base font-bold text-slate-900 border-b border-slate-100 pb-3">
@@ -751,9 +756,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* =====================================================================
           GROUP 2 — เอกสารและการพิมพ์ (รวม 5 รูปแบบการพิมพ์)
          ===================================================================== */}
-      {activeGroup === 'DOCUMENT_PRINT' && (
+      {safeSection === 'PRINTING' && (
         <form
           onSubmit={handleSave}
+          data-testid="settings-panel-PRINTING"
           className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5"
         >
           <h2 className="text-base font-bold text-slate-900 border-b border-slate-100 pb-3">
@@ -963,8 +969,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* =====================================================================
           GROUP 3 — สำรองและกู้คืนข้อมูล
          ===================================================================== */}
-      {activeGroup === 'BACKUP_RESTORE' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-6">
+      {safeSection === 'BACKUP_RESTORE' && (
+        <div
+          data-testid="settings-panel-BACKUP_RESTORE"
+          className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-6"
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div>
               <h2 className="text-base font-bold text-slate-900">ศูนย์สำรองและกู้คืนข้อมูล</h2>
@@ -1155,8 +1164,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* =====================================================================
           GROUP 4 — อัปเดตโปรแกรม (GitHub Releases + Offline ZIP + Rollback)
          ===================================================================== */}
-      {activeGroup === 'APP_UPDATE' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5">
+      {safeSection === 'APP_UPDATE' && (
+        <div
+          data-testid="settings-panel-APP_UPDATE"
+          className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5"
+        >
           <div className="border-b border-slate-100 pb-4">
             <h2 className="text-base font-bold text-slate-900">อัปเดตโปรแกรม</h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -1382,8 +1394,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* =====================================================================
           GROUP 5 — ตั้งค่าขั้นสูง (Collapsed by default)
          ===================================================================== */}
-      {activeGroup === 'ADVANCED' && (
-        <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
+      {safeSection === 'DATABASE' && (
+        <div
+          data-testid="settings-panel-DATABASE"
+          className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden"
+        >
           <button
             type="button"
             onClick={() => setIsAdvancedExpanded(!isAdvancedExpanded)}
@@ -1615,22 +1630,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* Group: จัดการข้อมูล (Customers & Smart Autocomplete Master Data) */}
-      {activeGroup === 'DATA_MANAGEMENT' &&
+      {/* Section: จัดการลูกค้า (Isolated — zero product tabs) */}
+      {safeSection === 'CUSTOMERS' &&
         onSaveCustomer &&
         onDeleteCustomer &&
-        onMergeCustomers &&
+        onMergeCustomers && (
+          <div
+            data-testid="settings-panel-CUSTOMERS"
+            className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs"
+          >
+            <CustomerManagementPanel
+              key="settings-customers"
+              customers={customers}
+              onSaveCustomer={onSaveCustomer}
+              onDeleteCustomer={onDeleteCustomer}
+              onMergeCustomers={onMergeCustomers}
+            />
+          </div>
+        )}
+
+      {/* Section: จัดการสินค้าและแบรนด์ (Isolated — 7 separated product tabs, zero customer tabs) */}
+      {safeSection === 'PRODUCTS_BRANDS' &&
         onSaveSuggestion &&
         onRenameSuggestion &&
         onDeleteSuggestion &&
         onMergeSuggestions && (
-          <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs">
-            <MasterDataManagementPanel
-              customers={customers}
+          <div
+            data-testid="settings-panel-PRODUCTS_BRANDS"
+            className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs"
+          >
+            <ProductMasterManagementPanel
+              key="settings-products-brands"
               suggestions={masterSuggestions}
-              onSaveCustomer={onSaveCustomer}
-              onDeleteCustomer={onDeleteCustomer}
-              onMergeCustomers={onMergeCustomers}
               onSaveSuggestion={onSaveSuggestion}
               onRenameSuggestion={onRenameSuggestion}
               onDeleteSuggestion={onDeleteSuggestion}

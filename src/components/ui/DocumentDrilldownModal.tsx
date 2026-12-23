@@ -2,9 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, Eye, FileText, Users } from 'lucide-react';
 import { Customer, FinancialDocument, ShopSettings } from '../../types/minitax';
 import { formatBuddhistDate, formatSatang } from '../../utils/finance';
-import { DOCUMENT_TYPE_LABELS_TH } from '../../utils/pdfEngine';
-import { downloadSalesSummaryReportPdf } from '../../utils/reportEngine';
-import { exportDocumentsToExcel } from '../../utils/exportEngine';
+import { DOCUMENT_TYPE_LABELS_TH } from '../../utils/documentLabels';
 import {
   DocumentSortField,
   filterDocumentsSmart,
@@ -90,6 +88,7 @@ export const DocumentDrilldownModal: React.FC<DocumentDrilldownModalProps> = ({
     setExportingExcel(true);
     setExportError(null);
     try {
+      const { exportDocumentsToExcel } = await import('../../utils/exportEngine');
       await exportDocumentsToExcel(
         settings,
         sortedDocs,
@@ -108,6 +107,7 @@ export const DocumentDrilldownModal: React.FC<DocumentDrilldownModalProps> = ({
     setExportingPdf(true);
     setExportError(null);
     try {
+      const { downloadSalesSummaryReportPdf } = await import('../../utils/reportEngine');
       await downloadSalesSummaryReportPdf({
         settings,
         documents: sortedDocs,

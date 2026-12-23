@@ -279,6 +279,28 @@ export function App() {
     return state;
   }, []);
 
+  const reloadCustomersOnly = useCallback(async () => {
+    const list = await createElectronRepository().getCustomers();
+    setCustomers(list);
+  }, []);
+
+  const reloadSuggestionsOnly = useCallback(async () => {
+    const list = await createElectronRepository().getMasterSuggestions();
+    setMasterSuggestions(list);
+  }, []);
+
+  const handleSettingsSectionActivated = useCallback(
+    (section: string) => {
+      if (!electronMode) return;
+      if (section === 'CUSTOMERS' && customers.length === 0) {
+        void reloadCustomersOnly();
+      } else if (section === 'PRODUCTS_BRANDS' && masterSuggestions.length === 0) {
+        void reloadSuggestionsOnly();
+      }
+    },
+    [electronMode, customers.length, masterSuggestions.length, reloadCustomersOnly, reloadSuggestionsOnly]
+  );
+
   const refreshState = () => {
     if (electronMode) {
       void reloadElectronState({ includeHealth: activeTab === 'SETTINGS' });
@@ -300,6 +322,9 @@ export function App() {
   useEffect(() => {
     if (electronMode) {
       let cancelled = false;
+      let readyTimer: ReturnType<typeof setTimeout> | null = null;
+      let hydrateTimer: ReturnType<typeof setTimeout> | null = null;
+      let readyRaf: number | null = null;
       const electronRepo = createElectronRepository();
 
       void (async () => {
@@ -324,8 +349,8 @@ export function App() {
 
         if (!dashboardReadyReportedRef.current) {
           dashboardReadyReportedRef.current = true;
-          requestAnimationFrame(() => {
-            setTimeout(() => {
+          readyRaf = requestAnimationFrame(() => {
+            readyTimer = setTimeout(() => {
               void electronRepo.reportDashboardReady();
             }, 0);
           });
@@ -334,7 +359,7 @@ export function App() {
         if (snapshot.dbError) return;
 
         // Non-blocking background hydration + single-flight catch-up backup after dashboard is interactive
-        setTimeout(() => {
+        hydrateTimer = setTimeout(() => {
           if (cancelled) return;
           void (async () => {
             const fullState = await reloadElectronState({ includeHealth: false });
@@ -363,6 +388,9 @@ export function App() {
 
       return () => {
         cancelled = true;
+        if (readyRaf !== null) cancelAnimationFrame(readyRaf);
+        if (readyTimer !== null) clearTimeout(readyTimer);
+        if (hydrateTimer !== null) clearTimeout(hydrateTimer);
       };
     }
 
@@ -377,10 +405,11 @@ export function App() {
       Date.now() - new Date(lastSuccess.createdAt).getTime() > 24 * 60 * 60 * 1000;
 
     if (needsCatchUp) {
-      setTimeout(() => {
+      const catchUpTimer = setTimeout(() => {
         repository.createBackup('CATCH_UP');
         refreshState();
       }, 0);
+      return () => clearTimeout(catchUpTimer);
     }
   }, [electronMode, reloadElectronState]);
 
@@ -389,7 +418,9 @@ export function App() {
       setSettings((prev) => ({ ...prev, ...partial }));
       void createElectronRepository()
         .saveSettings(partial)
-        .then(() => reloadElectronState())
+        .then((saved) => {
+          if (saved) setSettings(saved);
+        })
         .catch((err) => {
           showToast({
             variant: 'error',
@@ -409,7 +440,9 @@ export function App() {
       setSettings((prev) => ({ ...prev, ...payload }));
       void createElectronRepository()
         .saveSettings(payload)
-        .then(() => reloadElectronState())
+        .then((saved) => {
+          if (saved) setSettings(saved);
+        })
         .catch((err) => {
           showToast({
             variant: 'error',
@@ -432,7 +465,7 @@ export function App() {
     if (electronMode) {
       try {
         const saved = await createElectronRepository().saveCustomer(cust);
-        await reloadElectronState();
+        await reloadCustomersOnly();
         showToast({
           variant: 'success',
           title: isEdit ? THAI_FEEDBACK_MESSAGES.EDIT_SUCCESS : THAI_FEEDBACK_MESSAGES.ADD_SUCCESS,
@@ -472,7 +505,7 @@ export function App() {
     try {
       if (electronMode) {
         const res = await createElectronRepository().deleteCustomer(customerId);
-        await reloadElectronState();
+        await reloadCustomersOnly();
         showToast({
           variant: res.ok ? 'success' : 'error',
           title: res.ok ? THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS : THAI_FEEDBACK_MESSAGES.DELETE_FAILED,
@@ -503,7 +536,7 @@ export function App() {
     try {
       if (electronMode) {
         const res = await createElectronRepository().mergeCustomers(primaryId, duplicateIds);
-        await reloadElectronState();
+        await reloadCustomersOnly();
         showToast({ variant: 'success', title: THAI_FEEDBACK_MESSAGES.MERGE_SUCCESS });
         return res;
       }
@@ -527,7 +560,7 @@ export function App() {
     try {
       if (electronMode) {
         const res = await createElectronRepository().saveMasterSuggestion(input);
-        if (res.ok) await reloadElectronState();
+        if (res.ok) await reloadSuggestionsOnly();
         showToast({
           variant: res.ok ? 'success' : res.duplicateWith ? 'warning' : 'error',
           title: res.messageTh,
@@ -559,7 +592,7 @@ export function App() {
     try {
       if (electronMode) {
         const res = await createElectronRepository().renameMasterSuggestion(id, newValue, parentBrand);
-        if (res.ok) await reloadElectronState();
+        if (res.ok) await reloadSuggestionsOnly();
         showToast({
           variant: res.ok ? 'success' : res.duplicateWith ? 'warning' : 'error',
           title: res.messageTh,
@@ -589,7 +622,7 @@ export function App() {
     try {
       if (electronMode) {
         const res = await createElectronRepository().deleteMasterSuggestion(id);
-        await reloadElectronState();
+        await reloadSuggestionsOnly();
         showToast({
           variant: res.ok ? 'success' : 'error',
           title: res.ok ? THAI_FEEDBACK_MESSAGES.DELETE_SUCCESS : THAI_FEEDBACK_MESSAGES.DELETE_FAILED,
@@ -620,7 +653,7 @@ export function App() {
     try {
       if (electronMode) {
         const res = await createElectronRepository().mergeMasterSuggestions(sourceId, targetId);
-        await reloadElectronState();
+        await reloadSuggestionsOnly();
         showToast({ variant: res.ok ? 'success' : 'error', title: res.messageTh });
         return res;
       }
@@ -913,8 +946,10 @@ export function App() {
   }) => {
     try {
       if (electronMode) {
-        await createElectronRepository().recordDocumentAuditEvent(input);
-        await reloadElectronState();
+        const entry = await createElectronRepository().recordDocumentAuditEvent(input);
+        if (entry) {
+          setAuditLogs((prev) => [entry, ...prev].slice(0, 1000));
+        }
       } else {
         repository.recordDocumentAuditEvent(input);
         refreshState();
@@ -1068,7 +1103,18 @@ export function App() {
     if (electronMode) {
       void createElectronRepository()
         .savePurchaseVatRecord(record)
-        .then(() => reloadElectronState())
+        .then((saved) => {
+          if (!saved) return;
+          setPurchaseVatRecords((prev) => {
+            const idx = prev.findIndex((r) => r.id === saved.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = saved;
+              return next;
+            }
+            return [saved, ...prev];
+          });
+        })
         .catch((err) => {
           showToast({
             variant: 'error',
@@ -1388,6 +1434,7 @@ export function App() {
                 onRenameSuggestion={handleRenameSuggestion}
                 onDeleteSuggestion={handleDeleteSuggestion}
                 onMergeSuggestions={handleMergeSuggestions}
+                onSectionActivated={handleSettingsSectionActivated}
                 onSaveSettings={handleSaveSettings}
                 onBackupNow={handleBackupNow}
                 onRestoreBackupJson={handleRestoreBackupJson}

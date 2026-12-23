@@ -22,7 +22,6 @@ import {
   formatTaxPeriodThai,
   satangToBaht,
 } from '../utils/finance';
-import { exportPurchaseVatToExcel } from '../utils/exportEngine';
 
 interface PurchaseVatViewProps {
   settings: ShopSettings;
@@ -205,7 +204,11 @@ export const PurchaseVatView: React.FC<PurchaseVatViewProps> = ({
 
         <button
           type="button"
-          onClick={() => exportPurchaseVatToExcel(settings, filteredRecords)}
+          onClick={() => {
+            void import('../utils/exportEngine').then(({ exportPurchaseVatToExcel }) =>
+              exportPurchaseVatToExcel(settings, filteredRecords)
+            );
+          }}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap"
         >
           <FileSpreadsheet className="w-4 h-4" />

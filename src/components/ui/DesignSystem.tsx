@@ -175,7 +175,7 @@ export function Sidebar<T extends string>({
                 type="button"
                 onClick={() => onSelect(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`group flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all duration-150 whitespace-nowrap md:w-full ${
+                className={`group flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors duration-150 whitespace-nowrap md:w-full ${
                   isActive
                     ? 'bg-[#2563EB] text-white shadow-md shadow-blue-950/35 ring-1 ring-white/20'
                     : 'text-blue-100/85 hover:bg-white/10 hover:text-white'
@@ -350,6 +350,7 @@ export interface StatusCardProps {
   tone?: SemanticTone;
   active?: boolean;
   meta?: string;
+  dataTestId?: string;
   onClick?: () => void;
 }
 
@@ -360,13 +361,16 @@ export const StatusCard: React.FC<StatusCardProps> = ({
   tone = 'blue',
   active = false,
   meta,
+  dataTestId,
   onClick,
 }) => {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`text-left w-full rounded-xl p-3.5 md:p-4 border transition-all duration-150 flex items-start gap-3 ${
+      aria-pressed={active}
+      data-testid={dataTestId}
+      className={`text-left w-full rounded-xl p-3.5 md:p-4 border transition-colors duration-150 flex items-start gap-3 ${
         active
           ? 'bg-blue-50/70 border-[#2563EB] shadow-sm ring-1 ring-[#2563EB]/20'
           : 'bg-white border-[#E2E8F0] hover:border-blue-300 hover:bg-slate-50/80 shadow-xs'
@@ -539,7 +543,7 @@ export const SearchInput: React.FC<SearchInputProps> = ({
         aria-label={ariaLabel || placeholder}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className="w-full pl-9 pr-8 py-2 bg-white border border-[#E2E8F0] rounded-xl text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition-all"
+        className="w-full pl-9 pr-8 py-2 bg-white border border-[#E2E8F0] rounded-xl text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition-colors"
       />
       {value && (
         <button
@@ -602,7 +606,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
     >

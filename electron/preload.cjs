@@ -18,6 +18,11 @@ contextBridge.exposeInMainWorld('minitaxElectronAPI', {
   deleteCustomer: (customerId) => ipcRenderer.invoke('minitax:delete-customer', customerId),
   mergeCustomers: (primaryCustomerId, duplicateCustomerIds) =>
     ipcRenderer.invoke('minitax:merge-customers', { primaryCustomerId, duplicateCustomerIds }),
+  getCustomers: () => ipcRenderer.invoke('minitax:get-customers'),
+  getPurchaseVatRecords: () => ipcRenderer.invoke('minitax:get-purchase-vat'),
+  getAuditLogs: () => ipcRenderer.invoke('minitax:get-audit-logs'),
+  getGpuDiagnostics: () => ipcRenderer.invoke('minitax:get-gpu-diagnostics'),
+  queryDocumentsPage: (query) => ipcRenderer.invoke('minitax:query-documents-page', query),
   getMasterSuggestions: (category) => ipcRenderer.invoke('minitax:get-master-suggestions', category),
   saveMasterSuggestion: (input) => ipcRenderer.invoke('minitax:save-master-suggestion', input),
   renameMasterSuggestion: (id, newValue, parentBrand) =>

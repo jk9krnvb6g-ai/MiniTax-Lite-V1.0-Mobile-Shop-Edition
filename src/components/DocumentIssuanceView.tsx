@@ -57,10 +57,6 @@ import {
   validateFinalBillDiscount,
 } from '../utils/finance';
 import {
-  downloadDocumentPdfFile,
-  generateDocumentPdfBytes,
-} from '../utils/pdfEngine';
-import {
   buildIssuanceConfirmationSummary,
   buildIssuanceSuccessNotification,
   createCleanIssuanceFormState,
@@ -1147,6 +1143,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
           return Boolean(saved.id && saved.documentNumber);
         },
         generatePdf: async (saved) => {
+          const { generateDocumentPdfBytes } = await import('../utils/pdfEngine');
           return await generateDocumentPdfBytes(saved, settings, 'ORIGINAL');
         },
         invokePrint: async (saved) => {
@@ -1371,6 +1368,7 @@ export const DocumentIssuanceView: React.FC<DocumentIssuanceViewProps> = ({
                 type="button"
                 onClick={async () => {
                   try {
+                    const { downloadDocumentPdfFile } = await import('../utils/pdfEngine');
                     const fileName = await downloadDocumentPdfFile(
                       issuedSuccessDoc,
                       settings,

@@ -7,12 +7,10 @@ import {
   ShopSettings,
 } from '../types/minitax';
 import {
-  downloadBulkCombinedPdfFile,
-  downloadDocumentPdfFile,
   DOCUMENT_TYPE_LABELS_TH,
   getPdfExportLimitationNoticeTh,
   isDesktopPdfEngineAvailable,
-} from '../utils/pdfEngine';
+} from '../utils/documentLabels';
 import {
   DEFAULT_PRINT_LAYOUT,
   getPrintPageCssRule,
@@ -165,6 +163,7 @@ export const A4DocumentPreviewModal: React.FC<A4DocumentPreviewModalProps> = ({
         orientation: layoutSpec.orientation,
       };
       if (isBulk) {
+        const { downloadBulkCombinedPdfFile } = await import('../utils/pdfEngine');
         const result = await downloadBulkCombinedPdfFile(
           targetDocs,
           effectiveSettings,
@@ -177,6 +176,7 @@ export const A4DocumentPreviewModal: React.FC<A4DocumentPreviewModalProps> = ({
           description: result.fileName,
         });
       } else {
+        const { downloadDocumentPdfFile } = await import('../utils/pdfEngine');
         const savedTarget = await downloadDocumentPdfFile(
           primaryDoc,
           effectiveSettings,

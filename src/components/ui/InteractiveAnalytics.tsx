@@ -79,7 +79,7 @@ export const InteractiveStatCard: React.FC<InteractiveStatCardProps> = ({
       onClick={onClick}
       title={tooltip || (isInteractive ? `คลิกเพื่อดูรายละเอียด: ${label}` : undefined)}
       aria-label={isInteractive ? `${label}: ${value} — คลิกเพื่อดูรายละเอียด` : undefined}
-      className={`group text-left w-full rounded-2xl transition-all duration-150 focus:outline-none ${
+      className={`group text-left w-full rounded-2xl transition-transform duration-150 focus:outline-none ${
         compact ? 'p-3.5' : 'p-4 md:p-5'
       } ${
         isInteractive
@@ -199,7 +199,7 @@ export function StatusTabs<T extends string>({
             role="tab"
             aria-selected={isActive}
             onClick={() => onChange(item.id)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
               isActive
                 ? `${ACTIVE_TAB_BY_TONE[tone]} shadow-xs`
                 : 'bg-white text-[#475569] border-[#E2E8F0] hover:bg-slate-50 hover:text-[#0F172A]'
@@ -636,7 +636,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-[1.5px] flex items-center justify-center p-3 sm:p-5 no-print"
+      className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-3 sm:p-5 no-print"
       role="dialog"
       aria-modal="true"
       aria-label={title}
